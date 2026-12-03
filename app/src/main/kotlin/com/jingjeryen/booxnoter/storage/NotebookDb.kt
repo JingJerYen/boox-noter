@@ -3,6 +3,7 @@ package com.jingjeryen.booxnoter.storage
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import com.jingjeryen.booxnoter.core.Ids
+import com.jingjeryen.booxnoter.core.PageLayout
 import com.jingjeryen.booxnoter.core.Stroke
 import com.jingjeryen.booxnoter.core.StrokeCodec
 import java.io.Closeable
@@ -14,6 +15,16 @@ data class PageInfo(
     val width: Float,
     val height: Float,
     val background: String,
+)
+
+/** A page as the overview needs it: no strokes, but whether its title band has ink. */
+data class PageSummary(
+    val id: Long,
+    val width: Float,
+    val height: Float,
+    val background: String,
+    val updatedAt: Long,
+    val hasTitle: Boolean,
 )
 
 /**
@@ -41,6 +52,56 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
 
     fun pages(): List<PageInfo> = db.rawQuery("SELECT id, ord, width, height, background FROM page ORDER BY ord", null).use { c ->
         buildList { while (c.moveToNext()) add(PageInfo(c.getLong(0), c.getDouble(1), c.getFloat(2), c.getFloat(3), c.getString(4))) }
+    }
+
+    /** All pages in order, with the title-band flag (same rule as PageLayout.isTitleStroke). */
+    fun pageSummaries(): List<PageSummary> = db.rawQuery(
+        "SELECT p.id, p.width, p.height, p.background, p.updated_at, " +
+            "EXISTS(SELECT 1 FROM stroke s WHERE s.page_id = p.id AND (s.top + s.bottom) / 2 < $TITLE_BAND_SQL) " +
+            "FROM page p ORDER BY p.ord",
+        null,
+    ).use { c ->
+        buildList { while (c.moveToNext()) add(PageSummary(c.getLong(0), c.getFloat(1), c.getFloat(2), c.getString(3), c.getLong(4), c.getInt(5) != 0)) }
+    }
+
+    /** The strokes in a page's title band (the chapter's handwritten title). */
+    fun titleStrokes(pageId: Long): List<Stroke> = db.rawQuery(
+        "SELECT id, created_at, width, data FROM stroke WHERE page_id=? AND (top + bottom) / 2 < $TITLE_BAND_SQL ORDER BY rowid",
+        arrayOf(pageId.toString()),
+    ).use { c ->
+        buildList { while (c.moveToNext()) add(StrokeCodec.decode(c.getLong(0), c.getLong(1), c.getFloat(2), c.getBlob(3))) }
+    }
+
+    /** Sets the page order to [ids] (every page id, in the new order). */
+    fun reorder(ids: List<Long>) = tx {
+        ids.forEachIndexed { i, id ->
+            db.update("page", ContentValues().apply { put("ord", (i + 1).toDouble()) }, "id=?", arrayOf(id.toString()))
+        }
+    }
+
+    fun deletePages(ids: Collection<Long>) = tx {
+        for (id in ids) {
+            db.delete("stroke", "page_id=?", arrayOf(id.toString()))
+            db.delete("page", "id=?", arrayOf(id.toString()))
+        }
+    }
+
+    /**
+     * Moves pages [ids] (in that order) to the end of [target], strokes included, then deletes them
+     * here. Copies first and deletes only after the target has committed, so a failure never loses a page.
+     */
+    fun movePagesTo(target: NotebookDb, ids: List<Long>) {
+        val byId = pages().associateBy { it.id }
+        var ord = (target.pages().maxOfOrNull { it.ord } ?: 0.0) + 1.0
+        target.tx {
+            for (id in ids) {
+                val p = byId[id] ?: continue
+                val copy = target.addPage(ord, p.width, p.height, p.background)
+                ord += 1.0
+                for (s in strokes(id)) target.db.insertOrThrow("stroke", null, values(copy.id, s))
+            }
+        }
+        deletePages(ids)
     }
 
     fun addPage(ord: Double, width: Float, height: Float, background: String): PageInfo {
@@ -94,7 +155,7 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
         db.execSQL("UPDATE page SET updated_at=? WHERE id=?", arrayOf<Any>(System.currentTimeMillis(), pageId))
     }
 
-    private inline fun tx(block: () -> Unit) {
+    private inline fun tx(crossinline block: () -> Unit) {
         db.beginTransaction()
         try { block(); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
@@ -103,8 +164,14 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
 
     companion object {
         const val FORMAT = "1"
-        const val PAGE_W = 1404f
-        const val PAGE_H = 1872f
+        /**
+         * The band limit written into the SQL. Never bind it: rawQuery binds arguments as TEXT, and
+         * SQLite orders every number before every text, so `x < '150.0'` would always be true.
+         */
+        private val TITLE_BAND_SQL = PageLayout.TITLE_BAND.toDouble().toString()
+
+        const val PAGE_W = PageLayout.PORTRAIT_W
+        const val PAGE_H = PageLayout.PORTRAIT_H
 
         fun open(file: File): NotebookDb {
             val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE)

@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -12,27 +14,64 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.jingjeryen.booxnoter.BuildConfig
 import com.jingjeryen.booxnoter.editor.EditorActivity
+import com.jingjeryen.booxnoter.storage.FolderInfo
 import com.jingjeryen.booxnoter.storage.LibraryDb
 import com.jingjeryen.booxnoter.storage.NotebookInfo
 import com.jingjeryen.booxnoter.storage.Storage
+import com.jingjeryen.booxnoter.storage.TagInfo
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Notebook list. Folders, tags and the map page arrive in M2/M6. */
+/**
+ * The library: folders (any depth, with a breadcrumb path), notebooks and tags.
+ * Tapping a tag shows every notebook with that tag, whatever its folder. Long-press a notebook or
+ * folder for rename / move / tags / delete. The map page (M6) will add a hand-drawn way to organise.
+ */
 class LibraryActivity : Activity() {
 
-    private lateinit var list: LinearLayout
+    private val lib get() = LibraryDb.get()
     private val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.TAIWAN)
+
+    /** Folder being shown (null: top level). */
+    private var folderId: String? = null
+    /** Tag filter (null: browse by folder). */
+    private var tagId: Long? = null
+
+    private lateinit var crumbs: LinearLayout
+    private lateinit var tagRow: LinearLayout
+    private lateinit var list: LinearLayout
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        folderId = savedInstanceState?.getString("folder")
+        tagId = savedInstanceState?.getLong("tag", -1L)?.takeIf { it >= 0 }
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putString("folder", folderId)
+        out.putLong("tag", tagId ?: -1L)
+    }
 
     override fun onResume() {
         super.onResume()
         if (!Storage.hasAccess()) showPermissionScreen() else showLibrary()
+    }
+
+    @Deprecated("Platform back handling; no AndroidX.")
+    override fun onBackPressed() {
+        when {
+            tagId != null -> { tagId = null; refresh() }
+            folderId != null -> { folderId = lib.folder(folderId!!)?.parentId; refresh() }
+            else -> @Suppress("DEPRECATION") super.onBackPressed()
+        }
     }
 
     private fun showPermissionScreen() {
@@ -43,9 +82,7 @@ class LibraryActivity : Activity() {
         }
         root += text("BooxNoter 把筆記存在「文件/BooxNoter」，解除安裝也不會遺失。\n\n請允許「所有檔案存取權」。", 26f)
         root += bigButton("前往設定") {
-            startActivity(
-                Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")),
-            )
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
         }
         setContentView(root)
     }
@@ -53,16 +90,25 @@ class LibraryActivity : Activity() {
     private fun showLibrary() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(48, 48, 48, 24)
+            setPadding(48, 40, 48, 24)
             setBackgroundColor(Color.WHITE)
         }
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        header += text("BooxNoter", 40f, bold = true).apply {
+        header += text("BooxNoter", 38f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        header += bigButton("＋ 新增筆記本") { promptTitle("新增筆記本", "") { title -> openNotebook(LibraryDb.get().create(title)) } }
+        header += bigButton("＋ 資料夾") { promptText("新增資料夾", "") { lib.createFolder(it, folderId); refresh() } }
+        header += bigButton("＋ 筆記本") {
+            promptText("新增筆記本", "") { title -> openNotebook(lib.create(title, folderId)) }
+        }
         root += header
         root += text("v${BuildConfig.VERSION_NAME}", 16f).apply { setTextColor(Color.DKGRAY) }
+
+        crumbs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 24, 0, 8) }
+        root += HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(crumbs) }
+        tagRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 8, 0, 16) }
+        root += HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tagRow) }
+        root += rule()
 
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root += ScrollView(this).apply {
@@ -76,62 +122,185 @@ class LibraryActivity : Activity() {
     }
 
     private fun refresh() {
+        if (!::list.isInitialized) return
+        // A folder deleted elsewhere: fall back to the top level.
+        if (folderId != null && lib.folder(folderId!!) == null) folderId = null
+        val tags = lib.tags()
+        if (tagId != null && tags.none { it.id == tagId }) tagId = null
+
+        crumbs.removeAllViews()
+        val tid = tagId
+        if (tid != null) {
+            crumbs += crumb("書庫", bold = false) { tagId = null; refresh() }
+            crumbs += text("  ›  ", 24f)
+            crumbs += crumb("標籤：${tags.first { it.id == tid }.name}", bold = true) {}
+        } else {
+            crumbs += crumb("書庫", bold = folderId == null) { folderId = null; refresh() }
+            for (f in lib.path(folderId)) {
+                crumbs += text("  ›  ", 24f)
+                crumbs += crumb(f.name, bold = f.id == folderId) { folderId = f.id; refresh() }
+            }
+        }
+
+        tagRow.removeAllViews()
+        if (tags.isNotEmpty()) {
+            tagRow += text("標籤 ", 20f).apply { setTextColor(Color.DKGRAY) }
+            for (t in tags) tagRow += chip(t.name, selected = t.id == tagId) { tagId = if (tagId == t.id) null else t.id; refresh() }
+        }
+
         list.removeAllViews()
-        val books = LibraryDb.get().list()
-        if (books.isEmpty()) list += text("\n還沒有筆記本。按右上角「＋ 新增筆記本」。", 24f)
-        for (b in books) list += row(b)
+        val folders = if (tid == null) lib.foldersIn(folderId) else emptyList()
+        val books = if (tid != null) lib.notebooksTagged(tid) else lib.notebooksIn(folderId)
+        for (f in folders) list += folderRow(f)
+        for (b in books) list += notebookRow(b)
+        if (folders.isEmpty() && books.isEmpty()) {
+            list += text(if (tid != null) "\n沒有筆記本使用這個標籤。" else "\n這裡還沒有東西。按右上角「＋ 筆記本」或「＋ 資料夾」。", 24f)
+        }
     }
 
-    private fun row(b: NotebookInfo): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(24, 32, 24, 32)
-        addView(text(b.title, 30f, bold = true))
-        addView(text("${b.pageCount} 頁 · ${dateFmt.format(Date(b.updatedAt))}", 20f).apply { setTextColor(Color.DKGRAY) })
+    // ---- rows ----
+
+    private fun folderRow(f: FolderInfo): View = row {
+        val count = lib.notebookCountUnder(f.id)
+        addView(text("▸ ${f.name}", 30f, bold = true))
+        addView(text("資料夾 · $count 本筆記本", 20f).apply { setTextColor(Color.DKGRAY) })
+        setOnClickListener { folderId = f.id; refresh() }
+        setOnLongClickListener { folderMenu(f); true }
+    }
+
+    private fun notebookRow(b: NotebookInfo): View = row {
+        addView(text(b.title, 30f))
+        val tags = lib.tagsOf(b.id)
+        val where = if (tagId != null) lib.path(b.folderId).joinToString(" › ") { it.name }.ifEmpty { "書庫" } + " · " else ""
+        val tagText = if (tags.isEmpty()) "" else " · " + tags.joinToString(" ") { "#${it.name}" }
+        addView(text("$where${b.pageCount} 頁 · ${dateFmt.format(Date(b.updatedAt))}$tagText", 20f).apply { setTextColor(Color.DKGRAY) })
         setOnClickListener { openNotebook(b) }
         setOnLongClickListener { notebookMenu(b); true }
-        // Divider
-        background = android.graphics.drawable.LayerDrawable(
-            arrayOf(android.graphics.drawable.ColorDrawable(Color.BLACK), android.graphics.drawable.ColorDrawable(Color.WHITE)),
-        ).apply { setLayerInset(1, 0, 0, 0, 2) }
     }
+
+    private inline fun row(build: LinearLayout.() -> Unit): View = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(24, 30, 24, 30)
+        background = LayerDrawable(arrayOf(ColorDrawable(Color.BLACK), ColorDrawable(Color.WHITE))).apply { setLayerInset(1, 0, 0, 0, 2) }
+        build()
+    }
+
+    // ---- menus ----
 
     private fun notebookMenu(b: NotebookInfo) {
         AlertDialog.Builder(this).setTitle(b.title)
-            .setItems(arrayOf("重新命名", "刪除")) { _, which ->
+            .setItems(arrayOf("重新命名", "移到資料夾…", "標籤…", "刪除")) { _, which ->
                 when (which) {
-                    0 -> promptTitle("重新命名", b.title) { LibraryDb.get().rename(b.id, it); refresh() }
-                    1 -> AlertDialog.Builder(this).setMessage("確定刪除「${b.title}」？此動作無法復原。")
-                        .setPositiveButton("刪除") { _, _ -> LibraryDb.get().delete(b.id); refresh() }
+                    0 -> promptText("重新命名", b.title) { lib.rename(b.id, it); refresh() }
+                    1 -> pickFolder("移到哪個資料夾？", exclude = null) { lib.moveNotebook(b.id, it); refresh() }
+                    2 -> editTags(b)
+                    3 -> AlertDialog.Builder(this).setMessage("確定刪除「${b.title}」？此動作無法復原。")
+                        .setPositiveButton("刪除") { _, _ -> lib.delete(b.id); refresh() }
                         .setNegativeButton("取消", null).show()
                 }
             }.show()
     }
 
-    private fun promptTitle(title: String, initial: String, onOk: (String) -> Unit) {
-        val input = EditText(this).apply { setText(initial); textSize = 26f; setSingleLine() }
-        AlertDialog.Builder(this).setTitle(title).setView(input)
-            .setPositiveButton("確定") { _, _ ->
-                val t = input.text.toString().trim().ifEmpty { "未命名 ${dateFmt.format(Date())}" }
-                onOk(t)
+    private fun folderMenu(f: FolderInfo) {
+        AlertDialog.Builder(this).setTitle(f.name)
+            .setItems(arrayOf("重新命名", "移到資料夾…", "刪除資料夾（內容移到上一層）")) { _, which ->
+                when (which) {
+                    0 -> promptText("重新命名", f.name) { lib.renameFolder(f.id, it); refresh() }
+                    1 -> pickFolder("移到哪個資料夾？", exclude = f.id) {
+                        if (!lib.moveFolder(f.id, it)) toastLike("不能把資料夾移到它自己裡面")
+                        refresh()
+                    }
+                    2 -> AlertDialog.Builder(this).setMessage("刪除資料夾「${f.name}」？裡面的筆記本和子資料夾會移到上一層，不會被刪除。")
+                        .setPositiveButton("刪除") { _, _ -> lib.deleteFolder(f.id); refresh() }
+                        .setNegativeButton("取消", null).show()
+                }
+            }.show()
+    }
+
+    /** Folder tree as an indented list; [exclude] hides a folder and everything under it. */
+    private fun pickFolder(title: String, exclude: String?, onPick: (String?) -> Unit) {
+        val all = lib.folders()
+        val out = ArrayList<Pair<String, String?>>()
+        out += "（書庫最上層）" to null
+        fun walk(parent: String?, depth: Int) {
+            for (f in all.filter { it.parentId == parent }) {
+                if (f.id == exclude) continue
+                out += ("　".repeat(depth) + "▸ " + f.name) to f.id
+                walk(f.id, depth + 1)
+            }
+        }
+        walk(null, 1)
+        AlertDialog.Builder(this).setTitle(title)
+            .setItems(out.map { it.first }.toTypedArray()) { _, which -> onPick(out[which].second) }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun editTags(b: NotebookInfo) {
+        val all = lib.tags()
+        val mine = lib.tagsOf(b.id).map { it.id }.toMutableSet()
+        val names = all.map { it.name }.toTypedArray()
+        val checked = BooleanArray(all.size) { all[it].id in mine }
+        AlertDialog.Builder(this).setTitle("「${b.title}」的標籤")
+            .setMultiChoiceItems(names, checked) { _, i, on -> if (on) mine += all[i].id else mine -= all[i].id }
+            .setPositiveButton("確定") { _, _ -> lib.setTags(b.id, mine); refresh() }
+            .setNeutralButton("＋ 新標籤") { _, _ ->
+                promptText("新標籤", "") { name ->
+                    val t: TagInfo = lib.tag(name.removePrefix("#"))
+                    lib.setTags(b.id, mine + t.id); refresh()
+                }
             }
             .setNegativeButton("取消", null).show()
     }
 
+    private fun promptText(title: String, initial: String, onOk: (String) -> Unit) {
+        val input = EditText(this).apply { setText(initial); textSize = 26f; setSingleLine() }
+        AlertDialog.Builder(this).setTitle(title).setView(input)
+            .setPositiveButton("確定") { _, _ ->
+                onOk(input.text.toString().trim().ifEmpty { "未命名 ${dateFmt.format(Date())}" })
+            }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun toastLike(msg: String) = AlertDialog.Builder(this).setMessage(msg).setPositiveButton("好", null).show()
+
     private fun openNotebook(b: NotebookInfo) {
         startActivity(Intent(this, EditorActivity::class.java).putExtra(EditorActivity.EXTRA_ID, b.id))
     }
+
+    // ---- widgets ----
 
     private fun text(s: String, size: Float, bold: Boolean = false) = TextView(this).apply {
         text = s; textSize = size; setTextColor(Color.BLACK)
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
-    private fun bigButton(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 24f; isAllCaps = false
-        setTextColor(Color.WHITE); setBackgroundColor(Color.BLACK)
-        setPadding(40, 24, 40, 24)
-        stateListAnimator = null
+    private fun crumb(label: String, bold: Boolean, onClick: () -> Unit) = text(label, 24f, bold).apply {
+        setPadding(4, 12, 4, 12)
         setOnClickListener { onClick() }
+    }
+
+    private fun chip(label: String, selected: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        text = "#$label"; textSize = 20f
+        setTextColor(if (selected) Color.WHITE else Color.BLACK)
+        background = if (selected) ColorDrawable(Color.BLACK)
+        else LayerDrawable(arrayOf(ColorDrawable(Color.BLACK), ColorDrawable(Color.WHITE))).apply { setLayerInset(1, 2, 2, 2, 2) }
+        setPadding(24, 10, 24, 10)
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = 16 }
+        setOnClickListener { onClick() }
+    }
+
+    private fun bigButton(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 22f; isAllCaps = false
+        setTextColor(Color.WHITE); setBackgroundColor(Color.BLACK)
+        setPadding(32, 20, 32, 20)
+        stateListAnimator = null
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = 16 }
+        setOnClickListener { onClick() }
+    }
+
+    private fun rule() = View(this).apply {
+        setBackgroundColor(Color.BLACK)
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2)
     }
 
     private operator fun LinearLayout.plusAssign(v: View) = addView(v)

@@ -5,6 +5,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import com.jingjeryen.booxnoter.core.InkGeometry
+import com.jingjeryen.booxnoter.core.PageLayout
 import com.jingjeryen.booxnoter.core.Stroke
 
 /** Page templates (SPEC §3.1). Stored by [key] in the page row. */
@@ -21,8 +22,7 @@ enum class Background(val key: String, val label: String) {
 
 /** Draws backgrounds and strokes in page coordinates (the caller sets the canvas matrix). */
 object InkRenderer {
-    /** Height of the chapter title band at the top of every page (SPEC §3.5), in page units. */
-    const val TITLE_BAND = 150f
+    private const val TITLE_BAND = PageLayout.TITLE_BAND
 
     private const val GRID = 60f
     private const val LINE_GAP = 70f
@@ -39,10 +39,18 @@ object InkRenderer {
         pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
     }
 
-    private val path = Path()
-    private val quad = FloatArray(8)
+    // Scratch objects per thread: thumbnails render on the io thread while the editor renders on the UI thread.
+    // (The Paints are only read after construction, which is thread-safe.)
+    private val paths = ThreadLocal.withInitial { Path() }
+    private val quads = ThreadLocal.withInitial { FloatArray(8) }
 
-    fun drawBackground(c: Canvas, bg: Background, w: Float, h: Float) {
+    /** Thumbnails: rules as 1-pixel hairlines, which stay evenly spaced when scaled far down. */
+    private val hairRule = Paint(rule).apply { strokeWidth = 0f; color = 0xFFB4B4B4.toInt() }
+    private val hairBand = Paint(band).apply { strokeWidth = 0f; pathEffect = null }
+
+    fun drawBackground(c: Canvas, bg: Background, w: Float, h: Float, thumbnail: Boolean = false) {
+        val rule = if (thumbnail) hairRule else rule
+        val band = if (thumbnail) hairBand else band
         c.drawColor(0xFFFFFFFF.toInt())
         when (bg) {
             Background.BLANK -> Unit
@@ -65,6 +73,7 @@ object InkRenderer {
     }
 
     fun drawStroke(c: Canvas, s: Stroke) {
+        val path = paths.get()!!; val quad = quads.get()!!
         val d = InkGeometry.discs(s)
         path.rewind()
         var i = 0
@@ -83,6 +92,7 @@ object InkRenderer {
 
     /** Draws one live segment while the pen moves (same shape as [drawStroke] produces). */
     fun drawSegment(c: Canvas, x0: Float, y0: Float, r0: Float, x1: Float, y1: Float, r1: Float) {
+        val path = paths.get()!!; val quad = quads.get()!!
         c.drawCircle(x1, y1, r1, ink)
         if (InkGeometry.joinQuad(x0, y0, r0, x1, y1, r1, quad)) {
             path.rewind()

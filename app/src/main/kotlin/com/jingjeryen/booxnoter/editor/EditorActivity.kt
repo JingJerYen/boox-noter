@@ -3,6 +3,7 @@ package com.jingjeryen.booxnoter.editor
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
@@ -25,6 +26,8 @@ import com.jingjeryen.booxnoter.core.ScribbleDetector
 import com.jingjeryen.booxnoter.core.Stroke
 import com.jingjeryen.booxnoter.core.StrokeBuilder
 import com.jingjeryen.booxnoter.core.StrokeEraser
+import com.jingjeryen.booxnoter.pages.PagesActivity
+import com.jingjeryen.booxnoter.pages.Thumbs
 import com.jingjeryen.booxnoter.pen.LiveStyle
 import com.jingjeryen.booxnoter.pen.MainTimer
 import com.jingjeryen.booxnoter.pen.Onyx
@@ -181,6 +184,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
     override fun onPause() {
         super.onPause()
+        saveThumbnail()
         if (::db.isInitialized) {
             val count = pages.size
             App.io.execute { runCatching { LibraryDb.get().touch(notebookId, count) } }
@@ -196,7 +200,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
     // ---- pages ----
 
-    private fun showPage(index: Int) {
+    private fun showPage(index: Int, saveLeavingThumbnail: Boolean = true) {
+        if (saveLeavingThumbnail) saveThumbnail()
         pageIndex = index.coerceIn(0, pages.size - 1)
         val info = pages[pageIndex]
         val ed = loaded[info.id] ?: run {
@@ -212,6 +217,46 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         App.io.execute { db.setMeta("open_page", id.toString()) }
         endUndoCue()
         refreshTools()
+    }
+
+    /** Refreshes the shown page's overview thumbnail, after its pending writes (same io queue). */
+    private fun saveThumbnail() {
+        val ed = editor ?: return
+        val info = pages.getOrNull(pageIndex) ?: return
+        if (ed.page !== loaded[info.id]?.page) return
+        val strokes = ed.page.all.toList()
+        val bg = Background.of(info.background)
+        App.io.execute { runCatching { Thumbs.save(this, notebookId, info.id, strokes, bg, info.width, info.height) } }
+    }
+
+    private fun openOverview() {
+        saveThumbnail()
+        val id = pages.getOrNull(pageIndex)?.id ?: 0L
+        @Suppress("DEPRECATION")
+        startActivityForResult(
+            Intent(this, PagesActivity::class.java)
+                .putExtra(PagesActivity.EXTRA_NOTEBOOK_ID, notebookId)
+                .putExtra(PagesActivity.EXTRA_PAGE_ID, id),
+            REQ_PAGES,
+        )
+    }
+
+    @Deprecated("Activity result API needs AndroidX; the platform callback is fine here.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_PAGES) return
+        // The overview may have reordered, deleted or moved pages: reload the list. Pages still
+        // loaded keep their strokes and undo history (the overview never edits strokes).
+        val wanted = data?.getLongExtra(PagesActivity.EXTRA_PAGE_ID, 0L) ?: 0L
+        val current = pages.getOrNull(pageIndex)?.id
+        pages = db.pages().toMutableList()
+        loaded.keys.retainAll(pages.map { it.id }.toSet())
+        if (pages.isEmpty()) pages += db.addPage(1.0, NotebookDb.PAGE_W, NotebookDb.PAGE_H, Background.LINES.key)
+        val idx = pages.indexOfFirst { it.id == wanted }.takeIf { it >= 0 }
+            ?: pages.indexOfFirst { it.id == current }.takeIf { it >= 0 }
+            ?: pageIndex.coerceAtMost(pages.size - 1)
+        showPage(idx, saveLeavingThumbnail = false)
     }
 
     private fun persister(pageId: Long) = object : PageListener {
@@ -296,7 +341,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             Icon.NEXT -> if (pageIndex < pages.size - 1) showPage(pageIndex + 1)
             Icon.ADD_PAGE -> addPageAfterCurrent()
             Icon.LASSO -> toast("套索：M3 實作")
-            Icon.PAGES -> toast("頁面總覽：M2 實作")
+            Icon.PAGES -> openOverview()
             Icon.RECORD -> toast("錄製：M4 實作")
             Icon.MENU -> showMenu()
         }
@@ -535,6 +580,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
     companion object {
         const val EXTRA_ID = "notebook_id"
+        private const val REQ_PAGES = 1
         private const val TAP_MS = 300L
         private const val MAX_LOADED_PAGES = 6
     }
