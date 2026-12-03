@@ -70,6 +70,9 @@ class RawDrawingController(
     private val postSettleMillis: () -> Long,
     private val eraseSettleMillis: (areaErase: Boolean) -> Long,
     private val log: (String) -> Unit = {},
+    /** Full-panel refresh (a GC flash that clears e-ink ghosting); runs with the pen off. */
+    private val panelRefresh: () -> Unit = {},
+    private val panelRefreshSettleMillis: Long = 700,
 ) {
     private var sessionOpen = false
 
@@ -84,6 +87,7 @@ class RawDrawingController(
     private var firmwareInk: ScreenArea? = null
 
     private var penOffUntil = 0L
+    private var panelRefreshPending = false
     private var failures = 0
     private var failedThisPass = false
     private var cancelWake: (() -> Unit)? = null
@@ -123,6 +127,16 @@ class RawDrawingController(
     /** The pen style should change (another tool): applied right away if the pen is on. */
     fun toolChanged() {
         if (enabled) configurePen()
+    }
+
+    /**
+     * The user asked to clear ghosting: pen off, whole page posted, then a full-panel refresh,
+     * and the pen comes back once that flash has settled.
+     */
+    fun refreshPanel() {
+        panelRefreshPending = true
+        markPage(Stale.Whole)
+        applyState("panel refresh")
     }
 
     /** Shows [area] of the page (null: all of it). */
@@ -170,6 +184,12 @@ class RawDrawingController(
                 holdPenFor(postSettleMillis())
             }
             writePage()
+            if (panelRefreshPending && pageStale == null && !enabled) {
+                panelRefreshPending = false
+                panelRefresh()
+                holdPenFor(panelRefreshSettleMillis)
+                steps += "panel refreshed"
+            }
             val pageReadyOrRetriesExhausted = pageStale == null || failures > RECOVERY_ATTEMPTS
             if (!enabled && penAllowed() && pageReadyOrRetriesExhausted) turnPenOn()
             wake = scheduleWake()

@@ -62,6 +62,13 @@ object Onyx {
         guard("enablePost(0/1)") { EpdController.enablePost(0); EpdController.enablePost(1) }
     }
 
+    /** Full-screen GC refresh: the black-white flash that clears ghosting. */
+    fun fullRefresh(view: View) {
+        if (!available) return
+        guard("refreshScreen(GC)") { EpdController.refreshScreen(view, UpdateMode.GC) }
+            ?: guard("repaintEveryThing(GC)") { EpdController.repaintEveryThing(UpdateMode.GC) }
+    }
+
     /** After a forced post: lets the EPD apply the pushed region. */
     fun endForcedPost(view: View) {
         guard("resetViewUpdateMode") { EpdController.resetViewUpdateMode(view) }

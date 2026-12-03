@@ -21,6 +21,8 @@ import com.jingjeryen.booxnoter.core.PageContent
 import com.jingjeryen.booxnoter.core.PageEdit
 import com.jingjeryen.booxnoter.core.PageEditor
 import com.jingjeryen.booxnoter.core.PageListener
+import com.jingjeryen.booxnoter.core.Chapters
+import com.jingjeryen.booxnoter.core.PageLayout
 import com.jingjeryen.booxnoter.core.PressureModel
 import com.jingjeryen.booxnoter.core.ScribbleDetector
 import com.jingjeryen.booxnoter.core.Stroke
@@ -71,6 +73,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private var raw: RawDrawingController? = null
 
     private var pages: MutableList<PageInfo> = mutableListOf()
+    /** Pages whose title band has ink (they start chapters, SPEC §3.5). */
+    private val titled = HashSet<Long>()
     private var pageIndex = 0
     /** Loaded pages with their own undo history, most recently used last. */
     private val loaded = LinkedHashMap<Long, PageEditor>(8, 0.75f, true)
@@ -98,6 +102,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private var rawGestureErases = false
     private var lastRawEndTs = Long.MIN_VALUE / 2
     private var clockSamples = 0
+    private var lastGestureScreen = "-"
+    private var lastGesturePage = "-"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,6 +126,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
         pages = db.pages().toMutableList()
         if (pages.isEmpty()) pages += db.addPage(1.0, NotebookDb.PAGE_W, NotebookDb.PAGE_H, Background.LINES.key)
+        reloadTitled()
         val open = db.meta("open_page")?.toLongOrNull()
         pageIndex = pages.indexOfFirst { it.id == open }.coerceAtLeast(0)
         showPage(pageIndex)
@@ -143,6 +150,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             postSettleMillis = { RawDrawingController.postSettleMillis(Onyx.isColorDevice) },
             eraseSettleMillis = RawDrawingController::eraseSettleMillis,
             log = { Log.d("RawDrawing", it) },
+            panelRefresh = { Onyx.fullRefresh(canvas) },
         )
         raw = controller
         canvas.show = { r -> controller.showPage(r?.toArea()) }
@@ -252,6 +260,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val current = pages.getOrNull(pageIndex)?.id
         pages = db.pages().toMutableList()
         loaded.keys.retainAll(pages.map { it.id }.toSet())
+        reloadTitled()
         if (pages.isEmpty()) pages += db.addPage(1.0, NotebookDb.PAGE_W, NotebookDb.PAGE_H, Background.LINES.key)
         val idx = pages.indexOfFirst { it.id == wanted }.takeIf { it >= 0 }
             ?: pages.indexOfFirst { it.id == current }.takeIf { it >= 0 }
@@ -259,8 +268,15 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         showPage(idx, saveLeavingThumbnail = false)
     }
 
+    private fun reloadTitled() {
+        titled.clear()
+        db.pageSummaries().filter { it.hasTitle }.mapTo(titled) { it.id }
+    }
+
     private fun persister(pageId: Long) = object : PageListener {
         override fun onEdit(edit: PageEdit, isUndoOrRedo: Boolean) {
+            // Keep the chapter state of this page current (title band written or erased).
+            loaded[pageId]?.page?.let { if (PageLayout.hasTitle(it)) titled += pageId else titled -= pageId }
             App.io.execute {
                 when (edit) {
                     is PageEdit.Add -> db.insertStrokes(pageId, edit.strokes)
@@ -299,7 +315,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         }
         toolbar.setEnabledState(Icon.PREV, pageIndex > 0)
         toolbar.setEnabledState(Icon.NEXT, pageIndex < pages.size - 1)
-        toolbar.setLabel(Icon.PAGES, "${pageIndex + 1}/${pages.size}")
+        // "§2 5/12": chapter 2, page 5 of 12. Shows at once when a title is written in the band.
+        val chapters = Chapters.of(pages.map { it.id in titled })
+        val chapter = chapters.getOrNull(Chapters.indexOfPage(chapters, pageIndex))?.number ?: 0
+        val pos = "${pageIndex + 1}/${pages.size}"
+        toolbar.setLabel(Icon.PAGES, if (chapter > 0) "§$chapter $pos" else pos)
     }
 
     private fun setTool(t: Tool) {
@@ -337,6 +357,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
                 layout.requestLayout()
             }
             Icon.UNDO -> undo()
+            Icon.REFRESH -> refreshPanel()
             Icon.PREV -> if (pageIndex > 0) showPage(pageIndex - 1)
             Icon.NEXT -> if (pageIndex < pages.size - 1) showPage(pageIndex + 1)
             Icon.ADD_PAGE -> addPageAfterCurrent()
@@ -352,6 +373,31 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val e = editor?.undo()
         if (e != null) canvas.renderRegion(e.bounds)
         refreshTools()
+    }
+
+    /** Clears e-ink ghosting: a full-panel flash on BOOX, a plain repaint elsewhere. */
+    private fun refreshPanel() {
+        canvas.renderAll()
+        raw?.refreshPanel() ?: canvas.show(null)
+    }
+
+    private fun showDiagnostics() {
+        val loc = IntArray(2).also { canvas.getLocationOnScreen(it) }
+        val page = editor?.page
+        val strokes = page?.all?.toList().orEmpty()
+        val titleStrokes = strokes.filter(PageLayout::isTitleStroke)
+        val minTop = strokes.minOfOrNull { it.bounds.top }
+        val msg = buildString {
+            appendLine("版本 ${com.jingjeryen.booxnoter.BuildConfig.VERSION_NAME}，Onyx 筆：${if (onyx != null) "有" else "無"}")
+            appendLine("畫布在螢幕上的位置：(${loc[0]}, ${loc[1]})，大小 ${canvas.width}×${canvas.height}")
+            appendLine("縮放 %.3f，頁面在螢幕上：%s".format(canvas.scale, canvas.pageRectOnScreen().toShortString()))
+            appendLine("標題帶：頁面座標 y < ${PageLayout.TITLE_BAND.toInt()}")
+            appendLine("本頁筆畫 ${strokes.size} 筆，算作標題的 ${titleStrokes.size} 筆")
+            appendLine("最上面一筆的頂端：y = ${minTop?.let { "%.0f".format(it) } ?: "-"}")
+            appendLine("有標題的頁：${pages.count { it.id in titled }} / ${pages.size}")
+            appendLine("最後一筆的起點：螢幕 $lastGestureScreen → 頁面 $lastGesturePage")
+        }
+        AlertDialog.Builder(this).setTitle("診斷資訊").setMessage(msg).setPositiveButton("好", null).show()
     }
 
     private fun showMenu() {
@@ -376,6 +422,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
                 .setPositiveButton("刪除") { _, _ -> deleteCurrentPage() }
                 .setNegativeButton("取消", null).show()
         }
+        items += "診斷資訊" to { showDiagnostics() }
         items += "回到書庫" to { finish() }
         AlertDialog.Builder(this)
             .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
@@ -404,6 +451,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         if (g.size == 0) return
         val xs = g.xs.copyOf(); val ys = g.ys.copyOf()
         canvas.viewToPage(xs, ys)
+        lastGestureScreen = "(%.0f, %.0f)".format(g.xs[0], g.ys[0])
+        lastGesturePage = "(%.0f, %.0f)".format(xs[0], ys[0])
         val scale = canvas.scale.takeIf { it > 0f } ?: 1f
         logClock(g)
 
@@ -470,6 +519,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             return
         }
         strokeStartUptime = eventTimeMs
+        lastGesturePage = "(%.0f, %.0f)".format(x, y)
         val b = StrokeBuilder(penWidth, System.currentTimeMillis() - (SystemClock.uptimeMillis() - eventTimeMs))
         b.add(x, y, pressure, 0)
         builder = b

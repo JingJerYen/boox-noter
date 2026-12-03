@@ -54,6 +54,8 @@ class RawDrawingControllerTest {
         timer = timer,
         postSettleMillis = { 300 },
         eraseSettleMillis = { if (it) 500 else 150 },
+        panelRefresh = { calls += "GC" },
+        panelRefreshSettleMillis = 700,
     )
 
     private val a = ScreenArea(10, 10, 50, 50)
@@ -129,6 +131,18 @@ class RawDrawingControllerTest {
         timer.advance(RawDrawingController.RECOVERY_MS * (RawDrawingController.RECOVERY_ATTEMPTS + 1))
         assertTrue("pen must not stay off forever", c.enabled)
         assertEquals(RawDrawingController.RECOVERY_ATTEMPTS + 1, posts.size)
+    }
+
+    @Test
+    fun panelRefreshPostsPageThenFlashesWithPenOff() {
+        c.rebuildSession(); posts.clear(); calls.clear()
+        c.refreshPanel()
+        // Pen off (render frozen, page posted, raw drawing exited) before the flash.
+        assertEquals(listOf("render=false", "drawing=false", "GC"), calls)
+        assertEquals(listOf("whole"), posts)
+        timer.advance(699); assertFalse(c.enabled)
+        timer.advance(1); assertTrue(c.enabled)
+        assertEquals(1, calls.count { it == "GC" })
     }
 
     @Test

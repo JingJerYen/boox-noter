@@ -19,7 +19,7 @@ enum class Dock {
     fun next() = entries[(ordinal + 1) % entries.size]
 }
 
-enum class Icon { DOCK, PEN, ERASER, LASSO, UNDO, PREV, NEXT, ADD_PAGE, PAGES, RECORD, MENU }
+enum class Icon { DOCK, PEN, ERASER, LASSO, UNDO, REFRESH, PREV, NEXT, ADD_PAGE, PAGES, RECORD, MENU }
 
 /**
  * Always-visible toolbar with large, high-contrast buttons (SPEC §3.2). Selected tools are
@@ -45,7 +45,7 @@ class ToolbarView(context: Context) : ViewGroup(context) {
         setBackgroundColor(0xFFFFFFFF.toInt())
         val items = listOf(
             Icon.DOCK to "位置", Icon.PEN to "鉛筆", Icon.ERASER to "橡皮", Icon.LASSO to "套索",
-            Icon.UNDO to "復原", Icon.PREV to "上頁", Icon.NEXT to "下頁", Icon.ADD_PAGE to "加頁",
+            Icon.UNDO to "復原", Icon.REFRESH to "刷新", Icon.PREV to "上頁", Icon.NEXT to "下頁", Icon.ADD_PAGE to "加頁",
             Icon.PAGES to "總覽", Icon.RECORD to "錄製", Icon.MENU to "選單",
         )
         for ((icon, label) in items) {
@@ -193,6 +193,15 @@ class ToolbarView(context: Context) : ViewGroup(context) {
                     path.rewind()
                     path.moveTo(x(4f), x(10f)); path.lineTo(x(14f), x(10f))
                     path.cubicTo(x(22f), x(10f), x(22f), x(20f), x(14f), x(20f)); path.lineTo(x(10f), x(20f))
+                    c.drawPath(path, fg)
+                }
+                Icon.REFRESH -> {
+                    // Two arrows chasing each other round a circle.
+                    val r = RectF(x(4f), x(4f), x(20f), x(20f))
+                    c.drawArc(r, 200f, 140f, false, fg)
+                    c.drawArc(r, 20f, 140f, false, fg)
+                    path.moveTo(x(17.5f), x(3.5f)); path.lineTo(x(19.8f), x(8.6f)); path.lineTo(x(14.4f), x(8.8f))
+                    path.moveTo(x(6.5f), x(20.5f)); path.lineTo(x(4.2f), x(15.4f)); path.lineTo(x(9.6f), x(15.2f))
                     c.drawPath(path, fg)
                 }
                 Icon.PREV, Icon.NEXT -> {
