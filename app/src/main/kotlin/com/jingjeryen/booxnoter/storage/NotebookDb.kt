@@ -25,16 +25,18 @@ data class PageSummary(
     val background: String,
     val updatedAt: Long,
     val hasTitle: Boolean,
+    /** Chapter name recognised from (or typed for) the title band; null if never set. */
+    val titleText: String? = null,
 )
 
 /**
  * One notebook = one SQLite file (`<uuid>.bnote`). Readable by any SQLite client, so cloud
- * tools can use Python's sqlite3 directly. Schema (user_version = 1):
+ * tools can use Python's sqlite3 directly. Schema (user_version = 2):
  *
  * ```sql
  * meta(key TEXT PRIMARY KEY, value TEXT)          -- format, id, title, created_at, open_page
  * page(id INTEGER PRIMARY KEY, ord REAL, width REAL, height REAL, background TEXT,
- *      created_at INTEGER, updated_at INTEGER)
+ *      created_at INTEGER, updated_at INTEGER, title_text TEXT)
  * stroke(id INTEGER PRIMARY KEY, page_id INTEGER, created_at INTEGER, width REAL,
  *        left REAL, top REAL, right REAL, bottom REAL, data BLOB)  -- data: StrokeCodec v1
  * ```
@@ -57,11 +59,19 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
     /** All pages in order, with the title-band flag (same rule as PageLayout.isTitleStroke). */
     fun pageSummaries(): List<PageSummary> = db.rawQuery(
         "SELECT p.id, p.width, p.height, p.background, p.updated_at, " +
-            "EXISTS(SELECT 1 FROM stroke s WHERE s.page_id = p.id AND (s.top + s.bottom) / 2 < $TITLE_BAND_SQL) " +
-            "FROM page p ORDER BY p.ord",
+            "EXISTS(SELECT 1 FROM stroke s WHERE s.page_id = p.id AND (s.top + s.bottom) / 2 < $TITLE_BAND_SQL), " +
+            "p.title_text FROM page p ORDER BY p.ord",
         null,
     ).use { c ->
-        buildList { while (c.moveToNext()) add(PageSummary(c.getLong(0), c.getFloat(1), c.getFloat(2), c.getString(3), c.getLong(4), c.getInt(5) != 0)) }
+        buildList { while (c.moveToNext()) add(PageSummary(c.getLong(0), c.getFloat(1), c.getFloat(2), c.getString(3), c.getLong(4), c.getInt(5) != 0, c.getString(6))) }
+    }
+
+    fun titleText(pageId: Long): String? =
+        db.rawQuery("SELECT title_text FROM page WHERE id=?", arrayOf(pageId.toString())).use { if (it.moveToFirst()) it.getString(0) else null }
+
+    /** Sets (or clears, with null/blank) the chapter name of a page. */
+    fun setTitleText(pageId: Long, text: String?) {
+        db.update("page", ContentValues().apply { put("title_text", text?.trim()?.ifEmpty { null }) }, "id=?", arrayOf(pageId.toString()))
     }
 
     /** The strokes in a page's title band (the chapter's handwritten title). */
@@ -97,6 +107,7 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
             for (id in ids) {
                 val p = byId[id] ?: continue
                 val copy = target.addPage(ord, p.width, p.height, p.background)
+                target.setTitleText(copy.id, titleText(id))
                 ord += 1.0
                 for (s in strokes(id)) target.db.insertOrThrow("stroke", null, values(copy.id, s))
             }
@@ -173,9 +184,23 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
         const val PAGE_W = PageLayout.PORTRAIT_W
         const val PAGE_H = PageLayout.PORTRAIT_H
 
+        /** Schema version (user_version). 2: page.title_text. */
+        private const val VERSION = 2
+
+        private fun migrate(db: SQLiteDatabase) {
+            if (db.version >= VERSION) return
+            db.beginTransaction()
+            try {
+                if (db.version < 2) db.execSQL("ALTER TABLE page ADD COLUMN title_text TEXT")
+                db.version = VERSION
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }
+
         fun open(file: File): NotebookDb {
             val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE)
             db.enableWriteAheadLogging()
+            migrate(db)
             return NotebookDb(db)
         }
 
@@ -186,7 +211,8 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
             db.execSQL(
                 """CREATE TABLE page(
                     id INTEGER PRIMARY KEY, ord REAL NOT NULL, width REAL NOT NULL, height REAL NOT NULL,
-                    background TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
+                    background TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                    title_text TEXT)""",
             )
             db.execSQL(
                 """CREATE TABLE stroke(
@@ -194,7 +220,7 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
                     left REAL NOT NULL, top REAL NOT NULL, right REAL NOT NULL, bottom REAL NOT NULL, data BLOB NOT NULL)""",
             )
             db.execSQL("CREATE INDEX stroke_page ON stroke(page_id)")
-            db.version = 1
+            db.version = VERSION
             val nb = NotebookDb(db)
             nb.setMeta("format", FORMAT)
             nb.setMeta("id", id)

@@ -87,6 +87,33 @@ class StorageTest {
     }
 
     @Test
+    fun titleTextMigratesPersistsAndMovesWithItsPage() {
+        val lib = LibraryDb.get()
+        val nb = lib.create("t")
+        val f = Storage.notebookFile(nb.id)
+        // Make it look like a notebook written before title_text existed (schema 1).
+        SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("CREATE TABLE page_old AS SELECT id, ord, width, height, background, created_at, updated_at FROM page")
+            db.execSQL("DROP TABLE page"); db.execSQL("ALTER TABLE page_old RENAME TO page")
+            db.version = 1
+        }
+        val other = lib.create("other")
+        NotebookDb.open(f).use { db ->
+            val p = db.pages().single()
+            assertNull(db.titleText(p.id))
+            db.insertStrokes(p.id, listOf(line(70f)))
+            db.setTitleText(p.id, "  電磁學  ")
+            assertEquals("電磁學", db.pageSummaries().single().titleText)
+            NotebookDb.open(Storage.notebookFile(other.id)).use { o ->
+                db.movePagesTo(o, listOf(p.id))
+                assertEquals("電磁學", o.pageSummaries().last().titleText)
+            }
+            db.setTitleText(db.addPage(5.0, 1404f, 1872f, "lines").id, " ")
+            assertNull(db.pageSummaries().single().titleText)
+        }
+    }
+
+    @Test
     fun pageSummariesReorderAndMoveBetweenNotebooks() {
         val lib = LibraryDb.get()
         val src = lib.create("src")

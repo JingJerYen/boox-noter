@@ -74,6 +74,7 @@ class ScreensRenderTest {
                 for (k in 0 until 6 + i) strokes += scrawl(80f, 260f + k * 140f, 600f + (k * 97 % 500))
                 db.insertStrokes(id, strokes)
             }
+            db.setTitleText(ids[3], "馬克士威方程")
         }
         return nb.id
     }

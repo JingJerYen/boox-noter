@@ -304,7 +304,14 @@ class PagesActivity : Activity() {
         val label = v.getChildAt(1) as TextView
         val ch = r.chapter
         val range = if (ch.pageCount == 1) "第 ${ch.first + 1} 頁" else "第 ${ch.first + 1}–${ch.last + 1} 頁"
-        label.text = if (ch.number == 0) "（未分章）· $range" else "第 ${ch.number} 章 · $range"
+        val name = if (ch.number > 0) pages.getOrNull(ch.first)?.titleText else null
+        label.text = when {
+            ch.number == 0 -> "（未分章）· $range"
+            name != null -> "第 ${ch.number} 章　$name　· $range"
+            else -> "第 ${ch.number} 章 · $range"
+        }
+        label.textSize = if (name != null) 24f else 20f
+        label.setTextColor(if (name != null) Color.BLACK else Color.DKGRAY)
         label.typeface = if (ch.number == 0) Typeface.DEFAULT else Typeface.DEFAULT_BOLD
         img.setImageBitmap(null)
         img.visibility = if (r.titlePageId == null) View.GONE else View.VISIBLE

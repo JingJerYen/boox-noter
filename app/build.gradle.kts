@@ -82,6 +82,8 @@ dependencies {
     }
     // The Onyx SDK calls hidden Android APIs; exempted at startup (Android 12 blocks them otherwise).
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+    // On-device handwriting recognition for chapter titles (reads strokes, not images; needs Play services).
+    implementation("com.google.mlkit:digital-ink-recognition:19.0.0")
     // RxJava 2, which the Onyx SDK runs on.
     implementation("io.reactivex.rxjava2:rxjava:2.2.21")
     implementation("io.reactivex.rxjava2:rxandroid:2.1.1")

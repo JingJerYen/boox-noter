@@ -13,7 +13,12 @@ import android.util.Log
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.TextView
 import android.widget.Toast
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.LayerDrawable
+import android.view.Gravity
 import com.jingjeryen.booxnoter.App
 import com.jingjeryen.booxnoter.core.Box
 import com.jingjeryen.booxnoter.core.Ids
@@ -66,6 +71,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private lateinit var canvas: PageCanvasView
     private lateinit var toolbar: ToolbarView
     private lateinit var layout: EditorLayout
+    private lateinit var titleButton: TextView
     private val main = Handler(Looper.getMainLooper())
 
     // BOOX raw drawing (null elsewhere).
@@ -75,6 +81,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private var pages: MutableList<PageInfo> = mutableListOf()
     /** Pages whose title band has ink (they start chapters, SPEC §3.5). */
     private val titled = HashSet<Long>()
+    /** Chapter names recognised or typed for titled pages. */
+    private val titleTexts = HashMap<Long, String>()
     private var pageIndex = 0
     /** Loaded pages with their own undo history, most recently used last. */
     private val loaded = LinkedHashMap<Long, PageEditor>(8, 0.75f, true)
@@ -119,7 +127,15 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             listener = this@EditorActivity
             dock = runCatching { Dock.valueOf(prefs.getString("dock", Dock.LEFT.name)!!) }.getOrDefault(Dock.LEFT)
         }
-        layout = EditorLayout(this, toolbar, canvas) { content, _ -> onLayoutChanged(content) }
+        titleButton = TextView(this).apply {
+            gravity = Gravity.CENTER
+            textSize = 17f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(10, 0, 10, 0)
+            setOnClickListener { recognizeTitle() }
+        }
+        layout = EditorLayout(this, toolbar, canvas, titleButton) { content, _ -> onLayoutChanged(content) }
         setContentView(layout)
         enterImmersive()
         setUpPen(prefs.getBoolean("fingerDraws", !Onyx.available))
@@ -134,7 +150,10 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     }
 
     private fun setUpPen(fingerDraws: Boolean) {
-        val pen = OnyxPen.createOrNull(canvas, this) { canvas.pageRectOnScreen() to layout.toolbarRect() }
+        // The pen must not draw on the toolbar or the title button (fingers use those).
+        val pen = OnyxPen.createOrNull(canvas, this) {
+            canvas.pageRectOnScreen() to listOf(layout.toolbarRect(), layout.titleButtonRect())
+        }
         if (pen == null) {
             canvas.fingerDraws = fingerDraws
             return
@@ -269,8 +288,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     }
 
     private fun reloadTitled() {
-        titled.clear()
-        db.pageSummaries().filter { it.hasTitle }.mapTo(titled) { it.id }
+        titled.clear(); titleTexts.clear()
+        for (p in db.pageSummaries()) {
+            if (p.hasTitle) titled += p.id
+            p.titleText?.let { titleTexts[p.id] = it }
+        }
     }
 
     private fun persister(pageId: Long) = object : PageListener {
@@ -320,6 +342,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val chapter = chapters.getOrNull(Chapters.indexOfPage(chapters, pageIndex))?.number ?: 0
         val pos = "${pageIndex + 1}/${pages.size}"
         toolbar.setLabel(Icon.PAGES, if (chapter > 0) "§$chapter $pos" else pos)
+        updateTitleButton()
     }
 
     private fun setTool(t: Tool) {
@@ -373,6 +396,88 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val e = editor?.undo()
         if (e != null) canvas.renderRegion(e.bounds)
         refreshTools()
+    }
+
+    // ---- chapter title recognition (SPEC §3.5) ----
+
+    private fun updateTitleButton() {
+        if (!::titleButton.isInitialized) return
+        val id = pages.getOrNull(pageIndex)?.id
+        val text = id?.let { titleTexts[it] }
+        val hasInk = id != null && id in titled
+        val label = when {
+            text != null -> "✎ $text"
+            hasInk -> "辨識標題"
+            else -> "標題"
+        }
+        if (titleButton.text != label) titleButton.text = label
+        // Black when there is a handwritten title to recognise; outlined otherwise.
+        val active = hasInk && text == null
+        titleButton.setTextColor(if (active) Color.WHITE else Color.BLACK)
+        titleButton.background = if (active) ColorDrawable(Color.BLACK)
+        else LayerDrawable(arrayOf(ColorDrawable(Color.BLACK), ColorDrawable(Color.WHITE))).apply { setLayerInset(1, 2, 2, 2, 2) }
+    }
+
+    private fun recognizeTitle() {
+        val info = pages.getOrNull(pageIndex) ?: return
+        val page = editor?.page ?: return
+        val strokes = page.all.filter(PageLayout::isTitleStroke)
+        if (strokes.isEmpty()) {
+            titleChoices(info.id, emptyList(), note = "先在頁面最上方的虛線以上寫標題，這一頁就會成為新章節。")
+            return
+        }
+        TitleRecognizer.isModelReady { ready ->
+            if (ready) runRecognition(info.id, strokes)
+            else AlertDialog.Builder(this)
+                .setTitle("下載辨識模型")
+                .setMessage("第一次使用要下載繁體中文手寫辨識模型（約 20 MB），之後不用網路也能辨識。現在下載嗎？")
+                .setPositiveButton("下載") { _, _ ->
+                    val wait = AlertDialog.Builder(this).setMessage("下載中…").setCancelable(false).show()
+                    TitleRecognizer.downloadModel { err ->
+                        wait.dismiss()
+                        if (err == null) runRecognition(info.id, strokes)
+                        else AlertDialog.Builder(this).setMessage("下載失敗：${err.message}\n請確認網路，或稍後再試。")
+                            .setPositiveButton("好", null).show()
+                    }
+                }
+                .setNegativeButton("取消", null).show()
+        }
+    }
+
+    private fun runRecognition(pageId: Long, strokes: List<Stroke>) {
+        titleButton.text = "辨識中…"
+        TitleRecognizer.recognize(strokes) { result ->
+            updateTitleButton()
+            result.onSuccess { titleChoices(pageId, it, note = null) }
+                .onFailure { titleChoices(pageId, emptyList(), note = "辨識失敗：${it.message}") }
+        }
+    }
+
+    /** Candidates to pick from, plus typing it yourself and clearing it. */
+    private fun titleChoices(pageId: Long, candidates: List<String>, note: String?) {
+        val current = titleTexts[pageId]
+        val items = ArrayList<Pair<String, () -> Unit>>()
+        for (c in candidates) items += c to { setTitleText(pageId, c) }
+        items += "✎ 自己輸入…" to { typeTitle(pageId, candidates.firstOrNull() ?: current ?: "") }
+        if (current != null) items += "清除文字標題" to { setTitleText(pageId, null) }
+        val b = AlertDialog.Builder(this).setTitle(note ?: "選擇章節標題")
+            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
+            .setNegativeButton("取消", null)
+        b.show()
+    }
+
+    private fun typeTitle(pageId: Long, initial: String) {
+        val input = android.widget.EditText(this).apply { setText(initial); textSize = 24f; setSingleLine(); selectAll() }
+        AlertDialog.Builder(this).setTitle("章節標題").setView(input)
+            .setPositiveButton("確定") { _, _ -> setTitleText(pageId, input.text.toString()) }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun setTitleText(pageId: Long, text: String?) {
+        val t = text?.trim()?.ifEmpty { null }
+        if (t == null) titleTexts.remove(pageId) else titleTexts[pageId] = t
+        App.io.execute { db.setTitleText(pageId, t) }
+        updateTitleButton()
     }
 
     /** Clears e-ink ghosting: a full-panel flash on BOOX, a plain repaint elsewhere. */
@@ -655,16 +760,29 @@ private class EditorLayout(
     context: Context,
     private val toolbar: ToolbarView,
     private val canvas: PageCanvasView,
+    private val titleButton: TextView,
     private val onAreas: (content: Rect, toolbar: Rect) -> Unit,
 ) : ViewGroup(context) {
 
     private val lastContent = Rect()
 
     init {
-        addView(canvas); addView(toolbar)
+        addView(canvas); addView(toolbar); addView(titleButton)
     }
 
     fun toolbarRect() = Rect(toolbar.left, toolbar.top, toolbar.right, toolbar.bottom)
+
+    /** The title button's place: the right end of the page's title band, on screen. */
+    fun titleButtonRect(): Rect {
+        val page = canvas.pageRectOnScreen()
+        if (page.isEmpty) return Rect()
+        val band = (PageLayout.TITLE_BAND * canvas.scale).toInt()
+        val h = (band * 0.62f).toInt()
+        val w = TITLE_BUTTON_W
+        val right = page.right - 12
+        val top = page.top + (band - h) / 2
+        return Rect(right - w, top, right, top + h)
+    }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec); val h = MeasureSpec.getSize(heightMeasureSpec)
@@ -672,6 +790,8 @@ private class EditorLayout(
         val exact = { v: Int -> MeasureSpec.makeMeasureSpec(v, MeasureSpec.EXACTLY) }
         canvas.measure(exact(w), exact(h))
         if (toolbar.dock.vertical) toolbar.measure(exact(TOOLBAR_PX), exact(h)) else toolbar.measure(exact(w), exact(TOOLBAR_PX))
+        val tb = titleButtonRect()
+        titleButton.measure(exact(maxOf(tb.width(), 1)), exact(maxOf(tb.height(), 1)))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -687,10 +807,18 @@ private class EditorLayout(
             lastContent.set(content)
             onAreas(content, toolbarRect())
         }
+        // Placed after onAreas, which fits the page into the content area.
+        val tb = titleButtonRect()
+        if (titleButton.measuredWidth != tb.width() || titleButton.measuredHeight != tb.height()) {
+            val exact = { v: Int -> MeasureSpec.makeMeasureSpec(maxOf(v, 1), MeasureSpec.EXACTLY) }
+            titleButton.measure(exact(tb.width()), exact(tb.height()))
+        }
+        titleButton.layout(tb.left, tb.top, tb.right, tb.bottom)
     }
 
     companion object {
         /** ≈12.7 mm on the 300 ppi Go 10.3 panel. */
         const val TOOLBAR_PX = 150
+        const val TITLE_BUTTON_W = 230
     }
 }

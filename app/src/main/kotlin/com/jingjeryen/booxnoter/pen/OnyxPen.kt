@@ -52,13 +52,13 @@ data class LiveStyle(val style: Int, val widthPx: Float, val color: Int) {
  * The Onyx TouchHelper for one host view: [PenDevice] switches for [RawDrawingController], plus
  * pen events delivered to [listener]. The only class that talks to TouchHelper.
  *
- * @param area raw drawing's limit rect (the page on screen) and exclude rect (the toolbar),
+ * @param area raw drawing's limit rect (the page on screen) and exclude rects (toolbar, buttons),
  *   in host-view pixels, read each time a session opens.
  */
 class OnyxPen(
     private val hostView: View,
     private val listener: OnyxPenListener,
-    private val area: () -> Pair<Rect, Rect>,
+    private val area: () -> Pair<Rect, List<Rect>>,
 ) : PenDevice {
     private val main = Handler(Looper.getMainLooper())
 
@@ -103,12 +103,13 @@ class OnyxPen(
     override fun resetPenDefaults() = timed("resetPenDefaultRawDrawing") { helper.resetPenDefaultRawDrawing() }
 
     override fun openSession() {
-        val (limit, exclude) = area()
+        val (limit, excludes) = area()
+        val exclude = excludes.filter { !it.isEmpty }
         timed("openRawDrawing(limit=$limit, exclude=$exclude)") {
             helper.debugLog(false)
             // closeRawDrawing drops the host view; bind it again before every open (as Onyx's demo does).
             helper.bindHostView(hostView, callback)
-            helper.setLimitRect(mutableListOf(limit)).setExcludeRect(listOf(exclude)).openRawDrawing()
+            helper.setLimitRect(mutableListOf(limit)).setExcludeRect(exclude).openRawDrawing()
         }
     }
 
@@ -129,7 +130,7 @@ class OnyxPen(
         private const val TAG = "RawDrawing"
 
         /** Null when this device has no usable Onyx pen. */
-        fun createOrNull(hostView: View, listener: OnyxPenListener, area: () -> Pair<Rect, Rect>): OnyxPen? {
+        fun createOrNull(hostView: View, listener: OnyxPenListener, area: () -> Pair<Rect, List<Rect>>): OnyxPen? {
             if (!Onyx.available) return null
             return try {
                 OnyxPen(hostView, listener, area)
