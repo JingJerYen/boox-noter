@@ -2,7 +2,12 @@ package com.jingjeryen.booxnoter.editor
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.Manifest
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.graphics.Paint
+import android.graphics.RectF
 import android.content.Intent
 import android.graphics.Rect
 import android.os.Bundle
@@ -34,6 +39,7 @@ import com.jingjeryen.booxnoter.core.Stroke
 import com.jingjeryen.booxnoter.core.StrokeBuilder
 import com.jingjeryen.booxnoter.core.StrokeEraser
 import com.jingjeryen.booxnoter.pages.PagesActivity
+import com.jingjeryen.booxnoter.record.Recorder
 import com.jingjeryen.booxnoter.pages.Thumbs
 import com.jingjeryen.booxnoter.pen.LiveStyle
 import com.jingjeryen.booxnoter.pen.MainTimer
@@ -209,6 +215,12 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Leaving the editor (overview, screen off, another app) is a cut point.
+        if (recorder?.state == Recorder.State.RECORDING) { recorder?.pause(); updateRecordingUi() }
+    }
+
     override fun onPause() {
         super.onPause()
         saveThumbnail()
@@ -221,6 +233,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     override fun onDestroy() {
         super.onDestroy()
         main.removeCallbacksAndMessages(null)
+        recorder?.stop(); recorder = null
         raw?.closeSession()
         if (::db.isInitialized) App.io.execute { db.close() }
     }
@@ -239,8 +252,15 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         loaded[info.id] = ed
         while (loaded.size > MAX_LOADED_PAGES) loaded.remove(loaded.keys.first())
         editor = ed
+        // Recording pages are landscape: turn the screen with them.
+        val landscape = info.width > info.height
+        val want = if (landscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (requestedOrientation != want) requestedOrientation = want
+        canvas.decoration = null
         canvas.setPage(ed.page, Background.of(info.background))
+        if (info.background == PageLayout.RECORD_BACKGROUND) showPreviousPageInPrompter(pageIndex)
         val id = info.id
+        recorder?.pageShown(id)
         App.io.execute { db.setMeta("open_page", id.toString()) }
         endUndoCue()
         refreshTools()
@@ -299,6 +319,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         override fun onEdit(edit: PageEdit, isUndoOrRedo: Boolean) {
             // Keep the chapter state of this page current (title band written or erased).
             loaded[pageId]?.page?.let { if (PageLayout.hasTitle(it)) titled += pageId else titled -= pageId }
+            recorder?.onEdit(pageId, edit)
             App.io.execute {
                 when (edit) {
                     is PageEdit.Add -> db.insertStrokes(pageId, edit.strokes)
@@ -309,13 +330,42 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         }
     }
 
-    private fun addPageAfterCurrent() {
+    /** Adds a page after the current one: same size and template unless given. */
+    private fun addPageAfterCurrent(width: Float? = null, height: Float? = null, background: String? = null) {
         val cur = pages[pageIndex]
         val nextOrd = pages.getOrNull(pageIndex + 1)?.ord ?: (cur.ord + 2.0)
-        // New page inherits the current page's template.
-        val p = db.addPage((cur.ord + nextOrd) / 2.0, NotebookDb.PAGE_W, NotebookDb.PAGE_H, cur.background)
+        val p = db.addPage((cur.ord + nextOrd) / 2.0, width ?: cur.width, height ?: cur.height, background ?: cur.background)
         pages.add(pageIndex + 1, p)
+        recorder?.pageAdded(p.id, p.width, p.height, p.background, cur.id)
         showPage(pageIndex + 1)
+    }
+
+    private fun addRecordPage() =
+        addPageAfterCurrent(PageLayout.RECORD_W, PageLayout.RECORD_H, PageLayout.RECORD_BACKGROUND)
+
+    /**
+     * The previous page, small, at the left of a recording page's prompter strip: what was
+     * written before stays in view while talking (SPEC §4.2). Not part of the page.
+     */
+    private fun showPreviousPageInPrompter(index: Int) {
+        val prev = pages.getOrNull(index - 1) ?: return
+        val strokes = loaded[prev.id]?.page?.all?.toList()
+        App.io.execute {
+            val bmp = runCatching {
+                Thumbs.render(strokes ?: db.strokes(prev.id), Background.of(prev.background), prev.width, prev.height)
+            }.getOrNull() ?: return@execute
+            main.post {
+                if (pages.getOrNull(pageIndex)?.id != pages.getOrNull(index)?.id) return@post
+                val top = PageLayout.FRAME_H + 16f
+                val h = PageLayout.RECORD_H - 16f - top
+                val w = h * prev.width / prev.height
+                val dst = RectF(16f, top, 16f + w, top + h)
+                val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+                val border = Paint().apply { style = Paint.Style.STROKE; color = Color.BLACK; strokeWidth = 2f }
+                canvas.decoration = { c -> c.drawBitmap(bmp, null, dst, paint); c.drawRect(dst, border) }
+                canvas.renderAll(); canvas.show(null)
+            }
+        }
     }
 
     private fun deleteCurrentPage() {
@@ -386,7 +436,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             Icon.ADD_PAGE -> addPageAfterCurrent()
             Icon.LASSO -> toast("套索：M3 實作")
             Icon.PAGES -> openOverview()
-            Icon.RECORD -> toast("錄製：M4 實作")
+            Icon.RECORD -> startRecording()
+            Icon.PAUSE -> { recorder?.pause(); updateRecordingUi() }
+            Icon.RESUME -> { recorder?.resume(); updateRecordingUi() }
+            Icon.MARK -> { recorder?.marker(); flashMarker() }
+            Icon.STOP -> confirmStopRecording()
             Icon.MENU -> showMenu()
         }
     }
@@ -508,10 +562,12 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private fun showMenu() {
         val info = pages[pageIndex]
         val items = mutableListOf<Pair<String, () -> Unit>>()
-        for (bg in Background.entries) {
+        if (info.width <= info.height) for (bg in Background.entries.filter { it.forPortrait }) {
             val mark = if (bg.key == info.background) "● " else "○ "
             items += "${mark}背景：${bg.label}" to { setBackground(bg) }
         }
+        items += "＋ 新增錄影頁（橫式 16:9）" to { addRecordPage() }
+        items += "錄影素材…" to { showRecordings() }
         items += (if (scribbleEnabled) "☑ 塗抹刪除" else "☐ 塗抹刪除") to {
             scribbleEnabled = !scribbleEnabled
             getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("scribble", scribbleEnabled).apply()
@@ -538,7 +594,109 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val info = pages[pageIndex]
         pages[pageIndex] = info.copy(background = bg.key)
         App.io.execute { db.setBackground(info.id, bg.key) }
+        recorder?.backgroundChanged(info.id, bg.key)
         canvas.setBackgroundTemplate(bg)
+    }
+
+    // ---- recording (SPEC §4) ----
+
+    private var recorder: Recorder? = null
+    private val tick = object : Runnable {
+        override fun run() { updateRecordingUi(); if (recorder?.state == Recorder.State.RECORDING) main.postDelayed(this, 1000) }
+    }
+
+    private fun startRecording() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            return
+        }
+        val page = pages.getOrNull(pageIndex) ?: return
+        saveThumbnail()
+        val title = runCatching { LibraryDb.get().get(notebookId)?.title }.getOrNull() ?: ""
+        recorder = Recorder.start(db, notebookId, title, page.id) { msg -> main.post { alert(msg) } }
+        updateRecordingUi()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_MIC) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startRecording()
+        else alert("錄製需要麥克風權限。請在系統設定裡允許 BooxNoter 使用麥克風。")
+    }
+
+    private fun confirmStopRecording() {
+        val r = recorder ?: return
+        AlertDialog.Builder(this).setMessage("結束這次錄製？")
+            .setPositiveButton("結束") { _, _ ->
+                r.stop()
+                recorder = null
+                updateRecordingUi()
+                val air = r.airUs() / 1_000_000
+                alert("錄製完成，影片長度 %d:%02d。\n素材在：文件/BooxNoter/recordings/%s".format(air / 60, air % 60, r.dir.name))
+            }
+            .setNegativeButton("繼續錄", null).show()
+    }
+
+    /** Toolbar switches to the recording set while a recording exists; the pause button shows the time. */
+    private fun updateRecordingUi() {
+        val r = recorder
+        main.removeCallbacks(tick)
+        if (r == null || r.state == Recorder.State.STOPPED) {
+            toolbar.setItems(ToolbarView.EDIT_ITEMS)
+            refreshTools()
+            return
+        }
+        val paused = r.state == Recorder.State.PAUSED
+        toolbar.setItems(ToolbarView.recordingItems(paused))
+        val s = r.airUs() / 1_000_000
+        val time = "%d:%02d".format(s / 60, s % 60)
+        if (paused) {
+            toolbar.setLabel(Icon.RESUME, "繼續 $time")
+            toolbar.setSelected(Icon.RESUME, true)
+        } else {
+            toolbar.setLabel(Icon.PAUSE, "● $time")
+            main.postDelayed(tick, 1000)
+        }
+        refreshTools()
+    }
+
+    /** This notebook's recordings, newest first; tap one to delete it. Upload comes with M5. */
+    private fun showRecordings() {
+        val list = Storage.recordingsDir().listFiles { f -> f.isDirectory }.orEmpty()
+            .mapNotNull { dir ->
+                val m = runCatching { org.json.JSONObject(java.io.File(dir, "manifest.json").readText()) }.getOrNull() ?: return@mapNotNull null
+                if (m.optString("notebookId") != notebookId) null else dir to m
+            }
+            .sortedByDescending { it.first.name }
+        if (list.isEmpty()) { alert("這本筆記本還沒有錄影素材。"); return }
+        val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.TAIWAN)
+        val labels = list.map { (dir, m) ->
+            val air = m.optLong("airDurationUs") / 1_000_000
+            val segs = m.optJSONObject("audio")?.optJSONArray("segments")?.length() ?: 0
+            val mb = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1e6
+            val done = if (m.optBoolean("complete")) "" else "（未正常結束）"
+            "%s · %d:%02d · %d 段 · %d 標記 · %.1f MB%s".format(
+                fmt.format(java.util.Date(m.optLong("startedAtWallMs"))), air / 60, air % 60, segs, m.optInt("markers"), mb, done,
+            )
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("錄影素材（文件/BooxNoter/recordings）")
+            .setItems(labels) { _, which ->
+                val dir = list[which].first
+                AlertDialog.Builder(this).setMessage("刪除這份錄影素材？\n${dir.name}")
+                    .setPositiveButton("刪除") { _, _ -> dir.deleteRecursively() }
+                    .setNegativeButton("取消", null).show()
+            }
+            .setNegativeButton("關閉", null).show()
+    }
+
+    /** Brief visual confirmation of a marker on the toolbar. */
+    private fun flashMarker() {
+        toolbar.setSelected(Icon.MARK, true)
+        main.postDelayed({ toolbar.setSelected(Icon.MARK, false) }, 600)
+    }
+
+    private fun alert(msg: String) {
+        if (!isFinishing) AlertDialog.Builder(this).setMessage(msg).setPositiveButton("好", null).show()
     }
 
     // ---- BOOX pen (raw drawing) ----
@@ -736,6 +894,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     companion object {
         const val EXTRA_ID = "notebook_id"
         private const val REQ_PAGES = 1
+        private const val REQ_MIC = 2
         private const val TAP_MS = 300L
         private const val MAX_LOADED_PAGES = 6
     }

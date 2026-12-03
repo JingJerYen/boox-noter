@@ -19,7 +19,7 @@ enum class Dock {
     fun next() = entries[(ordinal + 1) % entries.size]
 }
 
-enum class Icon { DOCK, PEN, ERASER, LASSO, UNDO, REFRESH, PREV, NEXT, ADD_PAGE, PAGES, RECORD, MENU }
+enum class Icon { DOCK, PEN, ERASER, LASSO, UNDO, REFRESH, PREV, NEXT, ADD_PAGE, PAGES, RECORD, MENU, PAUSE, RESUME, MARK, STOP }
 
 /**
  * Always-visible toolbar with large, high-contrast buttons (SPEC §3.2). Selected tools are
@@ -37,37 +37,56 @@ class ToolbarView(context: Context) : ViewGroup(context) {
 
     var listener: Listener? = null
     var dock = Dock.LEFT
-        set(v) { field = v; buttons.first { it.icon == Icon.DOCK }.invalidate(); requestLayout() }
+        set(v) { field = v; buttons.firstOrNull { it.icon == Icon.DOCK }?.invalidate(); requestLayout() }
 
     private val buttons = ArrayList<ToolButton>()
 
     init {
         setBackgroundColor(0xFFFFFFFF.toInt())
-        val items = listOf(
-            Icon.DOCK to "位置", Icon.PEN to "鉛筆", Icon.ERASER to "橡皮", Icon.LASSO to "套索",
-            Icon.UNDO to "復原", Icon.REFRESH to "刷新", Icon.PREV to "上頁", Icon.NEXT to "下頁", Icon.ADD_PAGE to "加頁",
-            Icon.PAGES to "總覽", Icon.RECORD to "錄製", Icon.MENU to "選單",
-        )
+        setItems(EDIT_ITEMS)
+    }
+
+    /** Replaces the buttons (e.g. the recording set while recording). Unknown icons are ignored by the setters below. */
+    fun setItems(items: List<Pair<Icon, String>>) {
+        if (buttons.map { it.icon } == items.map { it.first }) return
+        removeAllViews(); buttons.clear()
         for ((icon, label) in items) {
             val b = ToolButton(context, icon, label)
             buttons += b
             addView(b)
         }
+        requestLayout(); invalidate()
     }
 
     fun setSelected(icon: Icon, selected: Boolean) {
-        val b = buttons.first { it.icon == icon }
+        val b = buttons.firstOrNull { it.icon == icon } ?: return
         if (b.selectedState != selected) { b.selectedState = selected; b.invalidate() }
     }
 
     fun setLabel(icon: Icon, label: String) {
-        val b = buttons.first { it.icon == icon }
+        val b = buttons.firstOrNull { it.icon == icon } ?: return
         if (b.label != label) { b.label = label; b.invalidate() }
     }
 
     fun setEnabledState(icon: Icon, enabled: Boolean) {
-        val b = buttons.first { it.icon == icon }
+        val b = buttons.firstOrNull { it.icon == icon } ?: return
         if (b.enabledState != enabled) { b.enabledState = enabled; b.invalidate() }
+    }
+
+    companion object {
+        val EDIT_ITEMS = listOf(
+            Icon.DOCK to "位置", Icon.PEN to "鉛筆", Icon.ERASER to "橡皮", Icon.LASSO to "套索",
+            Icon.UNDO to "復原", Icon.REFRESH to "刷新", Icon.PREV to "上頁", Icon.NEXT to "下頁", Icon.ADD_PAGE to "加頁",
+            Icon.PAGES to "總覽", Icon.RECORD to "錄製", Icon.MENU to "選單",
+        )
+
+        /** While recording: the cut/marker/stop controls replace lasso, record and menu. */
+        fun recordingItems(paused: Boolean) = listOf(
+            Icon.DOCK to "位置", Icon.PEN to "鉛筆", Icon.ERASER to "橡皮", Icon.UNDO to "復原", Icon.REFRESH to "刷新",
+            if (paused) Icon.RESUME to "繼續" else Icon.PAUSE to "暫停",
+            Icon.MARK to "標記", Icon.STOP to "停止",
+            Icon.PREV to "上頁", Icon.NEXT to "下頁", Icon.ADD_PAGE to "加頁", Icon.PAGES to "總覽",
+        )
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -224,6 +243,20 @@ class ToolbarView(context: Context) : ViewGroup(context) {
                     c.drawCircle(x(12f), x(12f), x(9f), fg)
                     c.drawCircle(x(12f), x(12f), x(5f), fill)
                 }
+                Icon.PAUSE -> {
+                    c.drawRect(x(6f), x(4f), x(10f), x(20f), fill)
+                    c.drawRect(x(14f), x(4f), x(18f), x(20f), fill)
+                }
+                Icon.RESUME -> {
+                    path.moveTo(x(7f), x(4f)); path.lineTo(x(20f), x(12f)); path.lineTo(x(7f), x(20f)); path.close()
+                    c.drawPath(path, fill)
+                }
+                Icon.MARK -> {
+                    path.moveTo(x(6f), x(3f)); path.lineTo(x(18f), x(3f)); path.lineTo(x(18f), x(21f))
+                    path.lineTo(x(12f), x(16f)); path.lineTo(x(6f), x(21f)); path.close()
+                    c.drawPath(path, fg)
+                }
+                Icon.STOP -> c.drawRect(x(5f), x(5f), x(19f), x(19f), fill)
                 Icon.MENU -> {
                     for (i in 0..2) c.drawLine(x(4f), x(6f + i * 6f), x(20f), x(6f + i * 6f), fg)
                 }

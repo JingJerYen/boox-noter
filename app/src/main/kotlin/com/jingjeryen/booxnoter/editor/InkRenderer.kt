@@ -13,7 +13,13 @@ enum class Background(val key: String, val label: String) {
     BLANK("blank", "空白"),
     GRID("grid", "方格"),
     LINES("lines", "橫線"),
-    DOTS("dots", "點陣");
+    DOTS("dots", "點陣"),
+
+    /** Landscape recording page: 16:9 video frame on top, prompter strip below (SPEC §4.2). */
+    RECORD(PageLayout.RECORD_BACKGROUND, "錄影框");
+
+    /** Templates offered for ordinary (portrait) pages. */
+    val forPortrait get() = this != RECORD
 
     companion object {
         fun of(key: String) = entries.firstOrNull { it.key == key } ?: BLANK
@@ -41,6 +47,13 @@ object InkRenderer {
 
     // Scratch objects per thread: thumbnails render on the io thread while the editor renders on the UI thread.
     // (The Paints are only read after construction, which is thread-safe.)
+    private val prompter = Paint().apply { color = 0xFFEDEDED.toInt(); style = Paint.Style.FILL }
+    private val prompterText = Paint().apply {
+        color = 0xFF8C8C8C.toInt(); textSize = 28f; isAntiAlias = true; textAlign = Paint.Align.RIGHT
+    }
+    private val frame = Paint().apply { color = 0xFF000000.toInt(); style = Paint.Style.STROKE; strokeWidth = 4f }
+    private val hairFrame = Paint(frame).apply { strokeWidth = 0f }
+
     private val paths = ThreadLocal.withInitial { Path() }
     private val quads = ThreadLocal.withInitial { FloatArray(8) }
 
@@ -67,6 +80,13 @@ object InkRenderer {
                     var x = GRID; while (x < w) { c.drawCircle(x, y, 2.2f, dot); x += GRID }
                     y += GRID
                 }
+            }
+            Background.RECORD -> {
+                // The prompter strip is shaded and labelled: it never appears in the video.
+                c.drawRect(0f, PageLayout.FRAME_H, w, h, prompter)
+                c.drawText("提詞區　不會出現在影片中", w - 24f, h - 24f, prompterText)
+                c.drawRect(1f, 1f, w - 1f, PageLayout.FRAME_H, if (thumbnail) hairFrame else frame)
+                return // no title-band line inside the video frame
             }
         }
         c.drawLine(0f, TITLE_BAND, w, TITLE_BAND, band)

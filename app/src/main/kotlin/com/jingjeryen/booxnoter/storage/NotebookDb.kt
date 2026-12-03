@@ -171,7 +171,13 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
         try { block(); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
 
-    override fun close() = db.close()
+    /** A consistent copy of the whole notebook at this moment (SQLite VACUUM INTO). */
+    fun snapshotTo(file: File) {
+        file.delete()
+        db.execSQL("VACUUM INTO ?", arrayOf<Any>(file.path))
+    }
+
+        override fun close() = db.close()
 
     companion object {
         const val FORMAT = "1"

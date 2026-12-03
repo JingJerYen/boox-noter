@@ -5,6 +5,15 @@ object PageLayout {
     const val PORTRAIT_W = 1404f
     const val PORTRAIT_H = 1872f
 
+    /**
+     * Recording page (SPEC §4.2): landscape, with the 16:9 video frame on top
+     * (0, 0, [RECORD_W], [FRAME_H]) and the prompter strip below it, which is not in the video.
+     */
+    const val RECORD_W = 1872f
+    const val RECORD_H = 1404f
+    const val FRAME_H = 1053f
+    const val RECORD_BACKGROUND = "record"
+
     /** Height of the chapter title band at the top of every page (SPEC §3.5), in page units. */
     const val TITLE_BAND = 150f
 

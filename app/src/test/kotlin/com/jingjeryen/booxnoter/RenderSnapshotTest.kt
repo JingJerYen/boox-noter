@@ -54,6 +54,23 @@ class RenderSnapshotTest {
     }
 
     @Test
+    fun recordingPage() {
+        val w = 1872; val h = 1404
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        InkRenderer.drawBackground(c, Background.RECORD, w.toFloat(), h.toFloat())
+        // The previous page's thumbnail in the prompter strip, as the editor draws it.
+        val prev = com.jingjeryen.booxnoter.pages.Thumbs.render(emptyList(), Background.LINES, 1404f, 1872f)
+        val top = 1053f + 16f; val th = 1404f - 16f - top
+        c.drawBitmap(prev, null, android.graphics.RectF(16f, top, 16f + th * 1404f / 1872f, top + th), null)
+        val s = StrokeBuilder(3.2f, 0L).apply {
+            for (i in 0..500) add(150f + i * 3f, 500f + 120f * sin(i / 25.0).toFloat(), 0.7f, i * 8)
+        }.build(Ids.next())
+        InkRenderer.drawStroke(c, s)
+        save(b, "record_page.png")
+    }
+
+    @Test
     fun pageWithInk() {
         val w = 1404; val h = 1872
         val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)

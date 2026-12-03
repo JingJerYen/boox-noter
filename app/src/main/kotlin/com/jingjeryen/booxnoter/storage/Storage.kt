@@ -24,6 +24,7 @@ object Storage {
 
     fun notebooksDir() = File(root(), "notebooks").apply { mkdirs() }
     fun logsDir() = File(root(), "logs").apply { mkdirs() }
+    fun recordingsDir() = File(root(), "recordings").apply { mkdirs() }
     fun libraryFile() = File(root(), "library.sqlite")
     fun notebookFile(id: String) = File(notebooksDir(), "$id.bnote")
 }

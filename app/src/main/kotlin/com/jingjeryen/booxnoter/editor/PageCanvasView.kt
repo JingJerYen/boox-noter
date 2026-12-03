@@ -56,6 +56,12 @@ class PageCanvasView(context: Context) : SurfaceView(context), SurfaceHolder.Cal
     /** On BOOX the Onyx SDK delivers the pen; MotionEvents from the stylus are then ignored here. */
     var stylusHandledElsewhere = false
 
+    /**
+     * Drawn over the background, under the ink, in page coordinates: e.g. the previous page's
+     * thumbnail in a recording page's prompter strip. Not part of the page's content.
+     */
+    var decoration: ((Canvas) -> Unit)? = null
+
     /** Sends a changed area (view pixels; null = all) to the panel. Replaced by the controller on BOOX. */
     var show: (Rect?) -> Unit = { write(it, force = false) }
 
@@ -159,6 +165,7 @@ class PageCanvasView(context: Context) : SurfaceView(context), SurfaceHolder.Cal
         bmpCanvas.concat(toView)
         bmpCanvas.clipRect(0f, 0f, pageWidth, pageHeight)
         InkRenderer.drawBackground(bmpCanvas, background, pageWidth, pageHeight)
+        decoration?.invoke(bmpCanvas)
         page?.all?.forEach { InkRenderer.drawStroke(bmpCanvas, it) }
         bmpCanvas.restore()
         drawEdge()
@@ -172,6 +179,7 @@ class PageCanvasView(context: Context) : SurfaceView(context), SurfaceHolder.Cal
         bmpCanvas.concat(toView)
         bmpCanvas.clipRect(maxOf(0f, b.left), maxOf(0f, b.top), minOf(pageWidth, b.right), minOf(pageHeight, b.bottom))
         InkRenderer.drawBackground(bmpCanvas, background, pageWidth, pageHeight)
+        decoration?.invoke(bmpCanvas)
         page?.intersecting(b)?.forEach { InkRenderer.drawStroke(bmpCanvas, it) }
         bmpCanvas.restore()
         drawEdge()
