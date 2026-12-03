@@ -15,6 +15,13 @@ android {
         val buildNumber = (project.findProperty("buildNumber") as String?)?.toInt() ?: 1
         versionCode = buildNumber
         versionName = "0.1.$buildNumber"
+        // The Go 10.3 (and every current BOOX) is 64-bit ARM; other ABIs only add Onyx native-library weight.
+        ndk { abiFilters += listOf("arm64-v8a") }
+    }
+
+    packaging {
+        // Several Onyx libraries ship their own libc++_shared.so.
+        jniLibs { pickFirsts += listOf("**/libc++_shared.so") }
     }
 
     signingConfigs {
@@ -44,7 +51,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     buildFeatures { buildConfig = true }
     lint { abortOnError = false }
     testOptions {
@@ -58,6 +65,26 @@ android {
 
 dependencies {
     implementation(project(":core"))
+
+    // Onyx pen SDK: low-latency raw drawing on BOOX. Versions and excludes follow Notable,
+    // which runs them on current BOOX firmware.
+    implementation("com.onyx.android.sdk:onyxsdk-pen:1.5.9") {
+        exclude(group = "com.android.support")
+        exclude(group = "com.onyx.android.sdk", module = "onyxsdk-geometry")
+        exclude(group = "com.tencent", module = "mmkv")
+    }
+    implementation("com.onyx.android.sdk:onyxsdk-device:1.3.7") {
+        exclude(group = "com.android.support")
+    }
+    implementation("com.onyx.android.sdk:onyxsdk-base:1.8.10") {
+        exclude(group = "com.android.support")
+        exclude(group = "com.tencent", module = "mmkv")
+    }
+    // The Onyx SDK calls hidden Android APIs; exempted at startup (Android 12 blocks them otherwise).
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+    // RxJava 2, which the Onyx SDK runs on.
+    implementation("io.reactivex.rxjava2:rxjava:2.2.21")
+    implementation("io.reactivex.rxjava2:rxandroid:2.1.1")
 
     // Renders views and ink to PNG on the JVM (native graphics) — our substitute for a device.
     testImplementation("junit:junit:4.13.2")

@@ -12,6 +12,7 @@
         android:icon="@android:drawable/ic_menu_edit"
         android:theme="@style/Theme.BooxNoter"
         android:allowBackup="false"
+        tools:replace="android:allowBackup,android:label,android:icon,android:theme,android:supportsRtl"
         android:supportsRtl="false">
 
         <activity

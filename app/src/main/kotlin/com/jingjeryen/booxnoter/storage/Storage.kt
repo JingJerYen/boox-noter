@@ -13,7 +13,10 @@ import java.io.File
  * ```
  */
 object Storage {
-    fun hasAccess(): Boolean = Environment.isExternalStorageManager()
+    /** Tests set this: Robolectric cannot grant all-files access. */
+    @Volatile var accessOverride: Boolean? = null
+
+    fun hasAccess(): Boolean = accessOverride ?: Environment.isExternalStorageManager()
 
     fun root(): File = File(
         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "BooxNoter",

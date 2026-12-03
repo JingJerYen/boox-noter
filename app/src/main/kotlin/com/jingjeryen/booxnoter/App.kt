@@ -3,6 +3,7 @@ package com.jingjeryen.booxnoter
 import android.app.Application
 import android.os.Build
 import android.util.Log
+import com.jingjeryen.booxnoter.pen.Onyx
 import com.jingjeryen.booxnoter.storage.Storage
 import java.io.File
 import java.io.PrintWriter
@@ -16,6 +17,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         installCrashLogger()
+        Onyx.init(this)
     }
 
     /** Writes uncaught exceptions to Documents/BooxNoter/logs so they reach Drive (no adb needed). */
@@ -43,7 +45,5 @@ class App : Application() {
 
         /** All disk work runs here, in order, off the UI thread. */
         val io = Executors.newSingleThreadExecutor { r -> Thread(r, "io").apply { priority = Thread.NORM_PRIORITY - 1 } }
-
-        val isOnyx: Boolean get() = Build.MANUFACTURER.equals("ONYX", ignoreCase = true)
     }
 }

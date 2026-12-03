@@ -3,16 +3,15 @@ package com.jingjeryen.booxnoter.editor
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
-import android.graphics.Color
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.Gravity
+import android.util.Log
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
-import android.widget.TextView
 import android.widget.Toast
 import com.jingjeryen.booxnoter.App
 import com.jingjeryen.booxnoter.core.Box
@@ -26,19 +25,34 @@ import com.jingjeryen.booxnoter.core.ScribbleDetector
 import com.jingjeryen.booxnoter.core.Stroke
 import com.jingjeryen.booxnoter.core.StrokeBuilder
 import com.jingjeryen.booxnoter.core.StrokeEraser
+import com.jingjeryen.booxnoter.pen.LiveStyle
+import com.jingjeryen.booxnoter.pen.MainTimer
+import com.jingjeryen.booxnoter.pen.Onyx
+import com.jingjeryen.booxnoter.pen.OnyxPen
+import com.jingjeryen.booxnoter.pen.OnyxPenListener
+import com.jingjeryen.booxnoter.pen.RawDrawingController
+import com.jingjeryen.booxnoter.pen.RawGesture
+import com.jingjeryen.booxnoter.pen.ScreenArea
 import com.jingjeryen.booxnoter.storage.LibraryDb
 import com.jingjeryen.booxnoter.storage.NotebookDb
 import com.jingjeryen.booxnoter.storage.PageInfo
 import com.jingjeryen.booxnoter.storage.Storage
+import java.io.File
 
 /**
  * The notebook editor: one page on screen, toolbar docked on one side.
  *
- * Tools: pencil (with scribble-to-erase), stroke eraser (tap to latch, or hold the button with
- * the left hand while writing with the right), undo per page. Lasso, page overview and
- * recording are placeholders until their milestones (M3, M2, M4).
+ * Two input paths share all editing logic:
+ * - **BOOX** ([OnyxPen] + [RawDrawingController]): the firmware draws live ink with minimal
+ *   latency and hands over each finished gesture; this class turns it into a stroke or an erase.
+ * - **Fallback** (MotionEvents from [PageCanvasView]): live ink drawn by us; for the emulator and
+ *   non-BOOX tablets.
+ *
+ * Tools: pencil (with scribble-to-erase), stroke eraser (tap to latch, or hold the button with the
+ * left hand while writing with the right), undo per page. Lasso, page overview and recording are
+ * placeholders until their milestones (M3, M2, M4).
  */
-class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener {
+class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener, OnyxPenListener {
 
     private enum class Tool { PEN, ERASER }
 
@@ -47,8 +61,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private lateinit var canvas: PageCanvasView
     private lateinit var toolbar: ToolbarView
     private lateinit var layout: EditorLayout
-    private lateinit var undoChip: TextView
     private val main = Handler(Looper.getMainLooper())
+
+    // BOOX raw drawing (null elsewhere).
+    private var onyx: OnyxPen? = null
+    private var raw: RawDrawingController? = null
 
     private var pages: MutableList<PageInfo> = mutableListOf()
     private var pageIndex = 0
@@ -65,7 +82,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private val scribble = ScribbleDetector()
     private var scribbleEnabled = true
 
-    // Current pen gesture.
+    // Current fallback pen gesture.
     private var builder: StrokeBuilder? = null
     private var strokeStartUptime = 0L
     private var lastX = 0f; private var lastY = 0f; private var lastR = 0f
@@ -73,6 +90,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     /** Decided at pen-down: this gesture erases (eraser tool or eraser tip) rather than draws. */
     private var erasingGesture = false
     private val erasing = ArrayList<Stroke>()
+
+    // Current BOOX gesture.
+    private var rawGestureErases = false
+    private var lastRawEndTs = Long.MIN_VALUE / 2
+    private var clockSamples = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,27 +105,15 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val prefs = getSharedPreferences("editor", Context.MODE_PRIVATE)
         scribbleEnabled = prefs.getBoolean("scribble", true)
 
-        canvas = PageCanvasView(this).apply {
-            listener = this@EditorActivity
-            fingerDraws = prefs.getBoolean("fingerDraws", !App.isOnyx)
-        }
+        canvas = PageCanvasView(this).apply { listener = this@EditorActivity }
         toolbar = ToolbarView(this).apply {
             listener = this@EditorActivity
             dock = runCatching { Dock.valueOf(prefs.getString("dock", Dock.LEFT.name)!!) }.getOrDefault(Dock.LEFT)
         }
-        undoChip = TextView(this).apply {
-            text = "↶ 還原塗抹"
-            textSize = 22f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.BLACK)
-            gravity = Gravity.CENTER
-            setPadding(36, 20, 36, 20)
-            visibility = android.view.View.GONE
-            setOnClickListener { undo(); hideUndoChip() }
-        }
-        layout = EditorLayout(this, toolbar, canvas, undoChip)
+        layout = EditorLayout(this, toolbar, canvas) { content, _ -> onLayoutChanged(content) }
         setContentView(layout)
         enterImmersive()
+        setUpPen(prefs.getBoolean("fingerDraws", !Onyx.available))
 
         pages = db.pages().toMutableList()
         if (pages.isEmpty()) pages += db.addPage(1.0, NotebookDb.PAGE_W, NotebookDb.PAGE_H, Background.LINES.key)
@@ -113,9 +123,53 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         refreshTools()
     }
 
+    private fun setUpPen(fingerDraws: Boolean) {
+        val pen = OnyxPen.createOrNull(canvas, this) { canvas.pageRectOnScreen() to layout.toolbarRect() }
+        if (pen == null) {
+            canvas.fingerDraws = fingerDraws
+            return
+        }
+        onyx = pen
+        canvas.stylusHandledElsewhere = true
+        val controller = RawDrawingController(
+            pen = pen,
+            drawingWanted = { hasWindowFocus() && !isFinishing },
+            configurePen = { pen.style = liveStyle(); pen.applyStyle() },
+            postToSurface = { area, force -> canvas.write(area?.let { Rect(it.left, it.top, it.right, it.bottom) }, force) },
+            timer = HandlerTimer(main),
+            postSettleMillis = { RawDrawingController.postSettleMillis(Onyx.isColorDevice) },
+            eraseSettleMillis = RawDrawingController::eraseSettleMillis,
+            log = { Log.d("RawDrawing", it) },
+        )
+        raw = controller
+        canvas.show = { r -> controller.showPage(r?.toArea()) }
+        canvas.surfaceListener = object : PageCanvasView.SurfaceListener {
+            override fun onSurfaceReady() = controller.rebuildSession()
+            override fun onSurfaceGone() = controller.closeSession()
+        }
+    }
+
+    private fun liveStyle(): LiveStyle {
+        val s = canvas.scale.takeIf { it > 0f } ?: 1f
+        return if (tool == Tool.ERASER) LiveStyle.eraser(2 * eraserRadius * s) else LiveStyle.pencil(penWidth * s)
+    }
+
+    private fun onLayoutChanged(content: Rect) {
+        canvas.setContentArea(content)
+        val r = raw
+        if (r != null) {
+            // New drawing area (the toolbar moved): new session, which shows the whole page.
+            if (canvas.surfaceReady) r.rebuildSession()
+        } else {
+            canvas.show(null)
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) enterImmersive()
+        // Dialogs and menus take focus: the pen must not draw over them.
+        raw?.drawingConditionsChanged()
     }
 
     private fun enterImmersive() {
@@ -135,6 +189,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
     override fun onDestroy() {
         super.onDestroy()
+        main.removeCallbacksAndMessages(null)
+        raw?.closeSession()
         if (::db.isInitialized) App.io.execute { db.close() }
     }
 
@@ -154,7 +210,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         canvas.setPage(ed.page, Background.of(info.background))
         val id = info.id
         App.io.execute { db.setMeta("open_page", id.toString()) }
-        hideUndoChip()
+        endUndoCue()
         refreshTools()
     }
 
@@ -192,10 +248,20 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private fun refreshTools() {
         toolbar.setSelected(Icon.PEN, tool == Tool.PEN)
         toolbar.setSelected(Icon.ERASER, tool == Tool.ERASER)
-        toolbar.setEnabledState(Icon.UNDO, editor?.canUndo == true)
+        if (!undoCueActive) {
+            toolbar.setSelected(Icon.UNDO, false)
+            toolbar.setEnabledState(Icon.UNDO, editor?.canUndo == true)
+        }
         toolbar.setEnabledState(Icon.PREV, pageIndex > 0)
         toolbar.setEnabledState(Icon.NEXT, pageIndex < pages.size - 1)
         toolbar.setLabel(Icon.PAGES, "${pageIndex + 1}/${pages.size}")
+    }
+
+    private fun setTool(t: Tool) {
+        if (tool == t) { refreshTools(); return }
+        tool = t
+        refreshTools()
+        raw?.toolChanged()
     }
 
     override fun onButtonDown(icon: Icon) {
@@ -203,8 +269,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             // Hold-to-erase: the eraser is active while the button is pressed.
             heldTool = tool
             erasedWhileHeld = false
-            tool = Tool.ERASER
-            refreshTools()
+            setTool(Tool.ERASER)
         }
     }
 
@@ -213,13 +278,14 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             Icon.ERASER -> {
                 val before = heldTool ?: Tool.PEN
                 heldTool = null
-                tool = if (heldMs < TAP_MS && !erasedWhileHeld) {
-                    // A tap toggles: pen ↔ eraser.
-                    if (before == Tool.ERASER) Tool.PEN else Tool.ERASER
-                } else before
-                refreshTools()
+                setTool(
+                    if (heldMs < TAP_MS && !erasedWhileHeld) {
+                        // A tap toggles: pen ↔ eraser.
+                        if (before == Tool.ERASER) Tool.PEN else Tool.ERASER
+                    } else before,
+                )
             }
-            Icon.PEN -> { tool = Tool.PEN; refreshTools() }
+            Icon.PEN -> setTool(Tool.PEN)
             Icon.DOCK -> {
                 toolbar.dock = toolbar.dock.next()
                 getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putString("dock", toolbar.dock.name).apply()
@@ -237,8 +303,9 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     }
 
     private fun undo() {
-        val e = editor?.undo() ?: return
-        canvas.renderRegion(e.bounds)
+        endUndoCue()
+        val e = editor?.undo()
+        if (e != null) canvas.renderRegion(e.bounds)
         refreshTools()
     }
 
@@ -253,9 +320,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             scribbleEnabled = !scribbleEnabled
             getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("scribble", scribbleEnabled).apply()
         }
-        items += (if (canvas.fingerDraws) "☑ 手指可書寫" else "☐ 手指可書寫") to {
-            canvas.fingerDraws = !canvas.fingerDraws
-            getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("fingerDraws", canvas.fingerDraws).apply()
+        if (onyx == null) {
+            items += (if (canvas.fingerDraws) "☑ 手指可書寫" else "☐ 手指可書寫") to {
+                canvas.fingerDraws = !canvas.fingerDraws
+                getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("fingerDraws", canvas.fingerDraws).apply()
+            }
         }
         items += "刪除此頁" to {
             AlertDialog.Builder(this).setMessage("確定刪除第 ${pageIndex + 1} 頁？")
@@ -275,7 +344,77 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         canvas.setBackgroundTemplate(bg)
     }
 
-    // ---- pen input ----
+    // ---- BOOX pen (raw drawing) ----
+
+    override fun onGestureBegin(eraserTip: Boolean) {
+        // The tool at pen-down applies to the whole gesture, even if the hold-to-erase button is
+        // released before the pen lifts.
+        rawGestureErases = eraserTip || tool == Tool.ERASER
+        if (rawGestureErases && heldTool != null) erasedWhileHeld = true
+    }
+
+    override fun onGesture(g: RawGesture, eraserTip: Boolean) {
+        val ed = editor ?: return
+        val r = raw ?: return
+        if (g.size == 0) return
+        val xs = g.xs.copyOf(); val ys = g.ys.copyOf()
+        canvas.viewToPage(xs, ys)
+        val scale = canvas.scale.takeIf { it > 0f } ?: 1f
+        logClock(g)
+
+        if (rawGestureErases || eraserTip) {
+            rawGestureErases = false
+            val hits = LinkedHashMap<Long, Stroke>()
+            for (i in 0 until g.size) {
+                val j = maxOf(0, i - 1)
+                for (s in StrokeEraser.hit(ed.page, xs[j], ys[j], xs[i], ys[i], eraserRadius)) hits[s.id] = s
+            }
+            var area = g.trackArea(pad = (eraserRadius * scale).toInt() + 6)
+            if (hits.isNotEmpty()) {
+                ed.apply(PageEdit.Remove(hits.values.toList()))
+                canvas.renderRegionSilently(hits.values.fold(Box.EMPTY) { b, s -> b.union(s.bounds) })?.let { area = area.union(it.toArea()) }
+            }
+            r.commitErase(area, areaErase = false)
+            refreshTools()
+            return
+        }
+
+        val t0 = g.ts[0]
+        val b = StrokeBuilder(penWidth, System.currentTimeMillis() - (g.ts[g.size - 1] - t0), g.size)
+        for (i in 0 until g.size) b.add(xs[i], ys[i], g.ps[i], (g.ts[i] - t0).toInt())
+        val stroke = b.build(Ids.next())
+        val pause = t0 - lastRawEndTs
+        lastRawEndTs = g.ts[g.size - 1]
+        val track = g.trackArea(pad = (penWidth * scale).toInt() + 6)
+
+        val covered = if (scribbleEnabled) scribble.detect(stroke, ed.page, pause) else null
+        if (covered != null) {
+            ed.apply(PageEdit.Remove(covered))
+            var area = track
+            canvas.renderRegionSilently(covered.fold(Box.EMPTY) { acc, s -> acc.union(s.bounds) })?.let { area = area.union(it.toArea()) }
+            r.commitErase(area, areaErase = true)
+            startUndoCue()
+        } else {
+            ed.apply(PageEdit.Add(listOf(stroke)))
+            val drawn = canvas.drawStrokeSilently(stroke)
+            r.strokeDrawn(drawn?.toArea()?.union(track) ?: track)
+        }
+        refreshTools()
+    }
+
+    /**
+     * Records which clock Onyx TouchPoint.timestamp uses (SPEC risk 3): the first strokes of each
+     * editor session are logged next to the system clocks, to Documents/BooxNoter/logs.
+     */
+    private fun logClock(g: RawGesture) {
+        if (clockSamples >= 10) return
+        clockSamples++
+        val line = "tpFirst=${g.ts[0]} tpLast=${g.ts[g.size - 1]} n=${g.size} uptime=${SystemClock.uptimeMillis()} " +
+            "elapsed=${SystemClock.elapsedRealtime()} wall=${System.currentTimeMillis()}\n"
+        App.io.execute { runCatching { File(Storage.logsDir(), "pen-clock.txt").appendText(line) } }
+    }
+
+    // ---- fallback pen (MotionEvents) ----
 
     override fun onPenDown(x: Float, y: Float, pressure: Float, eventTimeMs: Long, eraserTip: Boolean) {
         erasingGesture = eraserTip || tool == Tool.ERASER
@@ -330,7 +469,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             ed.apply(PageEdit.Remove(covered))
             // Clear both the erased ink and the scribble's own live ink.
             canvas.renderRegion(covered.fold(stroke.bounds) { acc, s -> acc.union(s.bounds) })
-            showUndoChip()
+            startUndoCue()
         } else {
             ed.apply(PageEdit.Add(listOf(stroke)))
         }
@@ -370,19 +509,26 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         canvas.showCursor(x1, y1, eraserRadius)
     }
 
-    // ---- undo chip after scribble-erase ----
+    // ---- undo cue after scribble-erase: the undo button turns black for 3 s ----
 
-    private val hideChip = Runnable { hideUndoChip() }
+    private var undoCueActive = false
+    private val endCue = Runnable { endUndoCue() }
 
-    private fun showUndoChip() {
-        undoChip.visibility = android.view.View.VISIBLE
-        main.removeCallbacks(hideChip)
-        main.postDelayed(hideChip, 3000)
+    private fun startUndoCue() {
+        undoCueActive = true
+        toolbar.setEnabledState(Icon.UNDO, true)
+        toolbar.setSelected(Icon.UNDO, true)
+        toolbar.setLabel(Icon.UNDO, "還原塗抹")
+        main.removeCallbacks(endCue)
+        main.postDelayed(endCue, 3000)
     }
 
-    private fun hideUndoChip() {
-        main.removeCallbacks(hideChip)
-        if (::undoChip.isInitialized) undoChip.visibility = android.view.View.GONE
+    private fun endUndoCue() {
+        main.removeCallbacks(endCue)
+        if (!undoCueActive) return
+        undoCueActive = false
+        toolbar.setLabel(Icon.UNDO, "復原")
+        refreshTools()
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -394,46 +540,57 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     }
 }
 
-/** Places the toolbar on its docked side, the page canvas in the rest, the undo chip over the canvas. */
+private fun Rect.toArea() = ScreenArea(left, top, right, bottom)
+
+private class HandlerTimer(private val handler: Handler) : MainTimer {
+    override val nowMillis: Long get() = SystemClock.uptimeMillis()
+    override fun schedule(delayMillis: Long, action: () -> Unit): () -> Unit {
+        val r = Runnable(action)
+        handler.postDelayed(r, delayMillis)
+        return { handler.removeCallbacks(r) }
+    }
+}
+
+/**
+ * The page canvas covers the whole screen (its pixels are screen pixels, as the Onyx SDK expects);
+ * the toolbar sits on top of it on its docked side. Reports the area left for the page.
+ */
 private class EditorLayout(
     context: Context,
     private val toolbar: ToolbarView,
     private val canvas: PageCanvasView,
-    private val chip: TextView,
+    private val onAreas: (content: Rect, toolbar: Rect) -> Unit,
 ) : ViewGroup(context) {
 
+    private val lastContent = Rect()
+
     init {
-        addView(canvas); addView(toolbar); addView(chip)
+        addView(canvas); addView(toolbar)
     }
 
-    private val thickness get() = TOOLBAR_PX
+    fun toolbarRect() = Rect(toolbar.left, toolbar.top, toolbar.right, toolbar.bottom)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec); val h = MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(w, h)
-        val t = thickness
         val exact = { v: Int -> MeasureSpec.makeMeasureSpec(v, MeasureSpec.EXACTLY) }
-        if (toolbar.dock.vertical) {
-            toolbar.measure(exact(t), exact(h)); canvas.measure(exact(w - t), exact(h))
-        } else {
-            toolbar.measure(exact(w), exact(t)); canvas.measure(exact(w), exact(h - t))
-        }
-        chip.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(h, MeasureSpec.AT_MOST))
+        canvas.measure(exact(w), exact(h))
+        if (toolbar.dock.vertical) toolbar.measure(exact(TOOLBAR_PX), exact(h)) else toolbar.measure(exact(w), exact(TOOLBAR_PX))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        val w = r - l; val h = b - t; val k = thickness
-        when (toolbar.dock) {
-            Dock.LEFT -> { toolbar.layout(0, 0, k, h); canvas.layout(k, 0, w, h) }
-            Dock.RIGHT -> { toolbar.layout(w - k, 0, w, h); canvas.layout(0, 0, w - k, h) }
-            Dock.TOP -> { toolbar.layout(0, 0, w, k); canvas.layout(0, k, w, h) }
-            Dock.BOTTOM -> { toolbar.layout(0, h - k, w, h); canvas.layout(0, 0, w, h - k) }
+        val w = r - l; val h = b - t; val k = TOOLBAR_PX
+        canvas.layout(0, 0, w, h)
+        val content = when (toolbar.dock) {
+            Dock.LEFT -> { toolbar.layout(0, 0, k, h); Rect(k, 0, w, h) }
+            Dock.RIGHT -> { toolbar.layout(w - k, 0, w, h); Rect(0, 0, w - k, h) }
+            Dock.TOP -> { toolbar.layout(0, 0, w, k); Rect(0, k, w, h) }
+            Dock.BOTTOM -> { toolbar.layout(0, h - k, w, h); Rect(0, 0, w, h - k) }
         }
-        // Chip: top centre of the canvas area, clear of the title band.
-        val cw = chip.measuredWidth; val ch = chip.measuredHeight
-        val cx = canvas.left + (canvas.width - cw) / 2
-        val cy = canvas.top + 40
-        chip.layout(cx, cy, cx + cw, cy + ch)
+        if (content != lastContent) {
+            lastContent.set(content)
+            onAreas(content, toolbarRect())
+        }
     }
 
     companion object {
