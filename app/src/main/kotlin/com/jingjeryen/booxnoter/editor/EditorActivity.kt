@@ -27,6 +27,9 @@ import android.view.Gravity
 import com.jingjeryen.booxnoter.App
 import com.jingjeryen.booxnoter.core.Box
 import com.jingjeryen.booxnoter.core.Ids
+import com.jingjeryen.booxnoter.core.Lasso
+import com.jingjeryen.booxnoter.core.PartialEraser
+import com.jingjeryen.booxnoter.core.StrokeCopies
 import com.jingjeryen.booxnoter.core.PageContent
 import com.jingjeryen.booxnoter.core.PageEdit
 import com.jingjeryen.booxnoter.core.PageEditor
@@ -71,7 +74,7 @@ import java.io.File
  */
 class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener, OnyxPenListener {
 
-    private enum class Tool { PEN, ERASER }
+    private enum class Tool { PEN, ERASER, LASSO }
 
     private lateinit var notebookId: String
     private lateinit var db: NotebookDb
@@ -103,6 +106,16 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private val eraserRadius = 14f
     private val scribble = ScribbleDetector()
     private var scribbleEnabled = true
+    /** Eraser removes only the touched parts of strokes instead of whole strokes (M3). */
+    private var partialEraser = false
+
+    // Lasso (M3): the selection on the shown page, and what copy/cut put aside for pasting.
+    private var selection: LassoSelection? = null
+    private var clipboard: List<Stroke> = emptyList()
+    private var clipboardPage = 0L
+    private var lassoBuilder: StrokeBuilder? = null
+    /** Fallback partial erase: the eraser's path, applied at pen-up. */
+    private val erasePathX = ArrayList<Float>(); private val erasePathY = ArrayList<Float>()
 
     // Current fallback pen gesture.
     private var builder: StrokeBuilder? = null
@@ -128,6 +141,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
         val prefs = getSharedPreferences("editor", Context.MODE_PRIVATE)
         scribbleEnabled = prefs.getBoolean("scribble", true)
+        partialEraser = prefs.getBoolean("partialEraser", false)
 
         canvas = PageCanvasView(this).apply { listener = this@EditorActivity }
         toolbar = ToolbarView(this).apply {
@@ -169,7 +183,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         canvas.stylusHandledElsewhere = true
         val controller = RawDrawingController(
             pen = pen,
-            drawingWanted = { hasWindowFocus() && !isFinishing },
+            // A lasso selection takes pen and finger as ordinary touches: no raw drawing meanwhile.
+            drawingWanted = { hasWindowFocus() && !isFinishing && selection == null },
             configurePen = { pen.style = liveStyle(); pen.applyStyle() },
             postToSurface = { area, force -> canvas.write(area?.let { Rect(it.left, it.top, it.right, it.bottom) }, force) },
             timer = HandlerTimer(main),
@@ -188,7 +203,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
     private fun liveStyle(): LiveStyle {
         val s = canvas.scale.takeIf { it > 0f } ?: 1f
-        return if (tool == Tool.ERASER) LiveStyle.eraser(2 * eraserRadius * s) else LiveStyle.pencil(penWidth * s)
+        return when (tool) {
+            Tool.ERASER -> LiveStyle.eraser(2 * eraserRadius * s)
+            Tool.LASSO -> LiveStyle.pencil(LASSO_WIDTH * s)
+            Tool.PEN -> LiveStyle.pencil(penWidth * s)
+        }
     }
 
     private fun onLayoutChanged(content: Rect) {
@@ -242,6 +261,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     // ---- pages ----
 
     private fun showPage(index: Int, saveLeavingThumbnail: Boolean = true) {
+        endSelection(redraw = false)
         if (saveLeavingThumbnail) saveThumbnail()
         pageIndex = index.coerceIn(0, pages.size - 1)
         val info = pages[pageIndex]
@@ -326,6 +346,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
                     is PageEdit.Add -> db.insertStrokes(pageId, edit.strokes)
                     is PageEdit.Remove -> db.deleteStrokes(pageId, edit.strokes.map { it.id })
                     is PageEdit.Replace -> db.updateStrokes(pageId, edit.after)
+                    is PageEdit.Swap -> { db.deleteStrokes(pageId, edit.removed.map { it.id }); db.insertStrokes(pageId, edit.added) }
                 }
             }
         }
@@ -382,6 +403,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private fun refreshTools() {
         toolbar.setSelected(Icon.PEN, tool == Tool.PEN)
         toolbar.setSelected(Icon.ERASER, tool == Tool.ERASER)
+        toolbar.setSelected(Icon.LASSO, tool == Tool.LASSO)
         if (!undoCueActive) {
             toolbar.setSelected(Icon.UNDO, false)
             toolbar.setEnabledState(Icon.UNDO, editor?.canUndo == true)
@@ -397,6 +419,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     }
 
     private fun setTool(t: Tool) {
+        endSelection()
         if (tool == t) { refreshTools(); return }
         tool = t
         refreshTools()
@@ -435,7 +458,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             Icon.PREV -> if (pageIndex > 0) showPage(pageIndex - 1)
             Icon.NEXT -> if (pageIndex < pages.size - 1) showPage(pageIndex + 1)
             Icon.ADD_PAGE -> addPageAfterCurrent()
-            Icon.LASSO -> toast("套索：M3 實作")
+            Icon.LASSO -> setTool(Tool.LASSO)
             Icon.PAGES -> openOverview()
             Icon.RECORD -> startRecording()
             Icon.PAUSE -> { recorder?.pause(); updateRecordingUi() }
@@ -447,9 +470,104 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     }
 
     private fun undo() {
+        endSelection()
         endUndoCue()
         val e = editor?.undo()
         if (e != null) canvas.renderRegion(e.bounds)
+        refreshTools()
+    }
+
+    // ---- lasso selection (SPEC §3.4, M3) ----
+
+    private fun startSelection(strokes: List<Stroke>) {
+        endSelection()
+        val info = pages.getOrNull(pageIndex) ?: return
+        val sel = LassoSelection(
+            strokes, info.width, info.height,
+            scale = { canvas.scale },
+            toPage = canvas::toPage,
+            redraw = { box -> canvas.renderRegion(box) },
+            actions = selectionActions,
+        )
+        selection = sel
+        canvas.hiddenIds = sel.ids
+        canvas.overlay = sel::draw
+        canvas.touchInterceptor = sel::onTouch
+        val area = sel.area()
+        // On BOOX the pen goes off (drawingWanted is false now), which shows the whole page.
+        canvas.renderRegionSilently(area)?.let { r -> if (raw == null) canvas.show(r) }
+        raw?.drawingConditionsChanged()
+    }
+
+    /**
+     * Drops the selection (its strokes stay where they are, or are gone if just deleted) and gives
+     * the pen back. Without [redraw] the caller shows a whole new page anyway.
+     */
+    private fun endSelection(redraw: Boolean = true) {
+        val sel = selection ?: return
+        val area = sel.area()
+        sel.dispose()
+        selection = null
+        canvas.hiddenIds = emptySet()
+        canvas.overlay = null
+        canvas.touchInterceptor = null
+        if (!redraw) return
+        canvas.renderRegionSilently(area)?.let { r -> if (raw == null) canvas.show(r) }
+        raw?.drawingConditionsChanged()
+    }
+
+    private val selectionActions = object : LassoSelection.Actions {
+        override fun transformed(before: List<Stroke>, after: List<Stroke>) {
+            editor?.apply(PageEdit.Replace(before, after))
+            canvas.hiddenIds = after.mapTo(HashSet()) { it.id }
+            refreshTools()
+        }
+
+        override fun copy(strokes: List<Stroke>) {
+            putOnClipboard(strokes)
+            toast("已複製 ${strokes.size} 筆。到任何一頁按「選單 → 貼上」")
+        }
+
+        override fun cut(strokes: List<Stroke>) {
+            putOnClipboard(strokes)
+            delete(strokes)
+            toast("已剪下 ${strokes.size} 筆。到任何一頁按「選單 → 貼上」")
+        }
+
+        override fun delete(strokes: List<Stroke>) {
+            // Off the page first, so ending the selection redraws its area without them.
+            editor?.apply(PageEdit.Remove(strokes))
+            endSelection()
+            refreshTools()
+        }
+
+        override fun done() = endSelection()
+    }
+
+    private fun putOnClipboard(strokes: List<Stroke>) {
+        clipboard = strokes.toList()
+        clipboardPage = pages.getOrNull(pageIndex)?.id ?: 0L
+    }
+
+    /**
+     * Pastes the clipboard on the shown page as new strokes, selected so they can be moved at once.
+     * On the page they came from (originals still there) the copy is offset so both stay visible.
+     */
+    private fun paste() {
+        val ed = editor ?: return
+        if (clipboard.isEmpty()) return
+        val info = pages[pageIndex]
+        val overlaps = info.id == clipboardPage && clipboard.any { it.id in ed.page }
+        val off = if (overlaps) PASTE_OFFSET else 0f
+        // Keep the pasted ink on the page (a landscape page is shorter than a portrait one).
+        val b = clipboard.fold(Box.EMPTY) { acc, s -> acc.union(s.bounds) }
+        val dx = (off + b.left).coerceIn(0f, (info.width - b.width).coerceAtLeast(0f)) - b.left
+        val dy = (off + b.top).coerceIn(0f, (info.height - b.height).coerceAtLeast(0f)) - b.top
+        val copies = StrokeCopies.forPaste(clipboard, System.currentTimeMillis(), dx, dy)
+        ed.apply(PageEdit.Add(copies))
+        canvas.renderRegionSilently(copies.fold(Box.EMPTY) { acc, s -> acc.union(s.bounds) })
+        if (tool != Tool.LASSO) { tool = Tool.LASSO; raw?.toolChanged() }
+        startSelection(copies)
         refreshTools()
     }
 
@@ -567,11 +685,16 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             val mark = if (bg.key == info.background) "● " else "○ "
             items += "${mark}背景：${bg.label}" to { setBackground(bg) }
         }
+        if (clipboard.isNotEmpty()) items += "貼上（${clipboard.size} 筆）" to { paste() }
         items += "＋ 新增錄影頁（橫式 16:9）" to { addRecordPage() }
         items += "錄影素材…" to { showRecordings() }
         items += (if (scribbleEnabled) "☑ 塗抹刪除" else "☐ 塗抹刪除") to {
             scribbleEnabled = !scribbleEnabled
             getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("scribble", scribbleEnabled).apply()
+        }
+        items += (if (partialEraser) "☑ 局部橡皮擦（只擦掉碰到的部分）" else "☐ 局部橡皮擦（只擦掉碰到的部分）") to {
+            partialEraser = !partialEraser
+            getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("partialEraser", partialEraser).apply()
         }
         if (onyx == null) {
             items += (if (canvas.fingerDraws) "☑ 手指可書寫" else "☐ 手指可書寫") to {
@@ -683,8 +806,17 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         AlertDialog.Builder(this).setTitle("錄影素材（文件/BooxNoter/recordings）")
             .setItems(labels) { _, which ->
                 val dir = list[which].first
-                AlertDialog.Builder(this).setMessage("刪除這份錄影素材？\n${dir.name}")
-                    .setPositiveButton("刪除") { _, _ -> dir.deleteRecursively() }
+                AlertDialog.Builder(this).setTitle(labels[which])
+                    .setItems(arrayOf("▶ 播放", "刪除")) { _, action ->
+                        if (action == 0) {
+                            startActivity(Intent(this, com.jingjeryen.booxnoter.record.ReplayActivity::class.java)
+                                .putExtra(com.jingjeryen.booxnoter.record.ReplayActivity.EXTRA_DIR, dir.path))
+                        } else {
+                            AlertDialog.Builder(this).setMessage("刪除這份錄影素材？\n${dir.name}")
+                                .setPositiveButton("刪除") { _, _ -> dir.deleteRecursively() }
+                                .setNegativeButton("取消", null).show()
+                        }
+                    }
                     .setNegativeButton("取消", null).show()
             }
             .setNegativeButton("關閉", null).show()
@@ -719,6 +851,26 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         lastGesturePage = "(%.0f, %.0f)".format(xs[0], ys[0])
         val scale = canvas.scale.takeIf { it > 0f } ?: 1f
         logClock(g)
+
+        if (tool == Tool.LASSO && !rawGestureErases && !eraserTip) {
+            // The loop was drawn by the firmware only: clear it like an erase, then select.
+            val picked = Lasso.select(ed.page, xs, ys)
+            r.commitErase(g.trackArea(pad = (LASSO_WIDTH * scale).toInt() + 6), areaErase = true)
+            if (picked.isNotEmpty()) startSelection(picked)
+            return
+        }
+
+        if ((rawGestureErases || eraserTip) && partialEraser) {
+            rawGestureErases = false
+            var area = g.trackArea(pad = (eraserRadius * scale).toInt() + 6)
+            PartialEraser.erase(ed.page, xs, ys, g.size, eraserRadius, System.currentTimeMillis())?.let { edit ->
+                ed.apply(edit)
+                canvas.renderRegionSilently(edit.bounds)?.let { area = area.union(it.toArea()) }
+            }
+            r.commitErase(area, areaErase = false)
+            refreshTools()
+            return
+        }
 
         if (rawGestureErases || eraserTip) {
             rawGestureErases = false
@@ -783,7 +935,15 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         if (erasingGesture) {
             erasing.clear()
             lastX = x; lastY = y
-            eraseAlong(x, y, x, y)
+            if (partialEraser) {
+                erasePathX.clear(); erasePathY.clear(); erasePathX += x; erasePathY += y
+                canvas.showCursor(x, y, eraserRadius)
+            } else eraseAlong(x, y, x, y)
+            return
+        }
+        if (tool == Tool.LASSO) {
+            lassoBuilder = StrokeBuilder(LASSO_WIDTH, 0L).apply { add(x, y, 1f, 0) }
+            lastX = x; lastY = y
             return
         }
         strokeStartUptime = eventTimeMs
@@ -797,7 +957,16 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
     override fun onPenMove(x: Float, y: Float, pressure: Float, eventTimeMs: Long) {
         if (erasingGesture) {
-            eraseAlong(lastX, lastY, x, y)
+            if (partialEraser) {
+                erasePathX += x; erasePathY += y
+                canvas.showCursor(x, y, eraserRadius)
+            } else eraseAlong(lastX, lastY, x, y)
+            lastX = x; lastY = y
+            return
+        }
+        lassoBuilder?.let { lb ->
+            lb.add(x, y, 1f, 0)
+            canvas.liveSegment(lastX, lastY, LASSO_WIDTH / 2f, x, y, LASSO_WIDTH / 2f)
             lastX = x; lastY = y
             return
         }
@@ -812,12 +981,29 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         if (erasingGesture) {
             erasingGesture = false
             canvas.showCursor(0f, 0f, 0f)
+            if (partialEraser) {
+                val ed = editor
+                val edit = ed?.let {
+                    PartialEraser.erase(it.page, erasePathX.toFloatArray(), erasePathY.toFloatArray(), radius = eraserRadius, nowMs = System.currentTimeMillis())
+                }
+                if (edit != null) { ed.apply(edit); canvas.renderRegion(edit.bounds) }
+                erasePathX.clear(); erasePathY.clear()
+            }
             if (erasing.isNotEmpty()) {
                 editor?.apply(PageEdit.Remove(erasing.toList()))
                 erasing.clear()
             }
             lastStrokeEndUptime = eventTimeMs
             refreshTools()
+            return
+        }
+        lassoBuilder?.let { lb ->
+            lassoBuilder = null
+            val ed = editor ?: return
+            val loop = lb.build(0L)
+            canvas.renderRegion(loop.bounds.inflate(LASSO_WIDTH)) // clear the loop's live ink
+            val picked = Lasso.select(ed.page, loop.xs, loop.ys)
+            if (picked.isNotEmpty()) startSelection(picked)
             return
         }
         val b = builder ?: return
@@ -840,6 +1026,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     }
 
     override fun onPenCancel() {
+        lassoBuilder?.let { lb -> lassoBuilder = null; if (lb.size > 0) canvas.renderRegion(lb.build(0L).bounds.inflate(LASSO_WIDTH)) }
+        erasePathX.clear(); erasePathY.clear()
         val b = builder
         builder = null
         if (b != null && b.size > 0) {
@@ -902,6 +1090,10 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         private const val REQ_MIC = 2
         private const val TAP_MS = 300L
         private const val MAX_LOADED_PAGES = 6
+        /** Live ink width of the lasso loop (page units). */
+        private const val LASSO_WIDTH = 2f
+        /** How far a paste onto its own page is shifted so it does not hide the original. */
+        private const val PASTE_OFFSET = 40f
     }
 }
 

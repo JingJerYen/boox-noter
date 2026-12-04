@@ -159,6 +159,10 @@ class Recorder private constructor(
             is PageEdit.Add -> log(RecEvent.StrokesAdded(t, pageId, edit.strokes.map { TimedStroke(startUsOf(it), it) }))
             is PageEdit.Remove -> log(RecEvent.StrokesRemoved(t, pageId, edit.strokes.map { it.id }))
             is PageEdit.Replace -> log(RecEvent.StrokesReplaced(t, pageId, edit.after.map { TimedStroke(startUsOf(it), it) }))
+            is PageEdit.Swap -> {
+                log(RecEvent.StrokesRemoved(t, pageId, edit.removed.map { it.id }))
+                if (edit.added.isNotEmpty()) log(RecEvent.StrokesAdded(t, pageId, edit.added.map { TimedStroke(startUsOf(it), it) }))
+            }
         }
     }
 

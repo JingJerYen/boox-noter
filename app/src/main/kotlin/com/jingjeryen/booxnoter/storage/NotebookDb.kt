@@ -210,6 +210,10 @@ class NotebookDb private constructor(private val db: SQLiteDatabase) : Closeable
             return NotebookDb(db)
         }
 
+        /** A recording's snapshot.sqlite: read only, no WAL files left next to it. */
+        fun openReadOnly(file: File): NotebookDb =
+            NotebookDb(SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY))
+
         fun create(file: File, id: String, title: String): NotebookDb {
             val db = SQLiteDatabase.openOrCreateDatabase(file, null)
             db.enableWriteAheadLogging()

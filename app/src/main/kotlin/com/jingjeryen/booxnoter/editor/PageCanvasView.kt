@@ -62,6 +62,15 @@ class PageCanvasView(context: Context) : SurfaceView(context), SurfaceHolder.Cal
      */
     var decoration: ((Canvas) -> Unit)? = null
 
+    /** Strokes not drawn from the page (a lasso selection draws them itself, in [overlay]). */
+    var hiddenIds: Set<Long> = emptySet()
+
+    /** Drawn over the ink, in page coordinates: the lasso selection with its frame and buttons. */
+    var overlay: ((Canvas) -> Unit)? = null
+
+    /** Gets every touch first (pen and finger) while set; returning true consumes it. */
+    var touchInterceptor: ((MotionEvent) -> Boolean)? = null
+
     /** Sends a changed area (view pixels; null = all) to the panel. Replaced by the controller on BOOX. */
     var show: (Rect?) -> Unit = { write(it, force = false) }
 
@@ -115,6 +124,9 @@ class PageCanvasView(context: Context) : SurfaceView(context), SurfaceHolder.Cal
         for (i in xs.indices) { pt[0] = xs[i]; pt[1] = ys[i]; toPage.mapPoints(pt); xs[i] = pt[0]; ys[i] = pt[1] }
     }
 
+    /** One view point in page coordinates. */
+    fun toPage(x: Float, y: Float): FloatArray = floatArrayOf(x, y).also { toPage.mapPoints(it) }
+
     fun viewRect(b: Box): Rect {
         val rf = RectF(b.left, b.top, b.right, b.bottom)
         toView.mapRect(rf)
@@ -166,7 +178,8 @@ class PageCanvasView(context: Context) : SurfaceView(context), SurfaceHolder.Cal
         bmpCanvas.clipRect(0f, 0f, pageWidth, pageHeight)
         InkRenderer.drawBackground(bmpCanvas, background, pageWidth, pageHeight)
         decoration?.invoke(bmpCanvas)
-        page?.all?.forEach { InkRenderer.drawStroke(bmpCanvas, it) }
+        page?.all?.forEach { if (it.id !in hiddenIds) InkRenderer.drawStroke(bmpCanvas, it) }
+        overlay?.invoke(bmpCanvas)
         bmpCanvas.restore()
         drawEdge()
     }
@@ -180,7 +193,8 @@ class PageCanvasView(context: Context) : SurfaceView(context), SurfaceHolder.Cal
         bmpCanvas.clipRect(maxOf(0f, b.left), maxOf(0f, b.top), minOf(pageWidth, b.right), minOf(pageHeight, b.bottom))
         InkRenderer.drawBackground(bmpCanvas, background, pageWidth, pageHeight)
         decoration?.invoke(bmpCanvas)
-        page?.intersecting(b)?.forEach { InkRenderer.drawStroke(bmpCanvas, it) }
+        page?.intersecting(b)?.forEach { if (it.id !in hiddenIds) InkRenderer.drawStroke(bmpCanvas, it) }
+        overlay?.invoke(bmpCanvas)
         bmpCanvas.restore()
         drawEdge()
         return viewRect(b)
@@ -303,6 +317,7 @@ class PageCanvasView(context: Context) : SurfaceView(context), SurfaceHolder.Cal
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(ev: MotionEvent): Boolean {
+        touchInterceptor?.let { if (it(ev)) return true }
         val l = listener ?: return true
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {

@@ -52,6 +52,7 @@ class EditorSmokeTest {
     @Test
     fun writeEraseScribbleUndoAndAddPage() {
         Storage.accessOverride = true
+        LibraryDb.resetForTests() // a connection left open by another test's sandbox is unusable here
         val nb = LibraryDb.get().create("smoke")
         val intent = Intent(ApplicationProvider.getApplicationContext(), EditorActivity::class.java)
             .putExtra(EditorActivity.EXTRA_ID, nb.id)

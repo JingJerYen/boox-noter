@@ -18,10 +18,16 @@ sealed interface PageEdit {
         override val bounds get() = (before + after).fold(Box.EMPTY) { b, s -> b.union(s.bounds) }
     }
 
+    /** [removed] go and [added] (new ids) take their place, as one undo step (partial erase). */
+    data class Swap(val removed: List<Stroke>, val added: List<Stroke>) : PageEdit {
+        override val bounds get() = (removed + added).fold(Box.EMPTY) { b, s -> b.union(s.bounds) }
+    }
+
     fun inverse(): PageEdit = when (this) {
         is Add -> Remove(strokes)
         is Remove -> Add(strokes)
         is Replace -> Replace(after, before)
+        is Swap -> Swap(added, removed)
     }
 }
 
@@ -76,6 +82,7 @@ class PageEditor(
             is PageEdit.Add -> page.addAll(e.strokes)
             is PageEdit.Remove -> e.strokes.forEach { page.remove(it.id) }
             is PageEdit.Replace -> page.replace(e.after)
+            is PageEdit.Swap -> { e.removed.forEach { page.remove(it.id) }; page.addAll(e.added) }
         }
     }
 }
