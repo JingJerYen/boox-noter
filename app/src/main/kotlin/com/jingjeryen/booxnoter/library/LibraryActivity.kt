@@ -146,6 +146,7 @@ class LibraryActivity : Activity() {
         header += text("BooxNoter", 38f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        header += bigButton("錄影") { com.jingjeryen.booxnoter.record.RecordingsList.show(this, null) }
         header += bigButton("雲端") { showDrive() }
         header += bigButton("＋ 資料夾") { promptText("新增資料夾", "") { lib.createFolder(it, folderId); refresh() } }
         header += bigButton("＋ 筆記本") {

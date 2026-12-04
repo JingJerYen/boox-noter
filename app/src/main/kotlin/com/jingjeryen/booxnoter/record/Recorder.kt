@@ -144,6 +144,7 @@ class Recorder private constructor(
         state = State.STOPPED
         log(RecEvent.Stop(nowUs()))
         writeManifest(complete = true)
+        if (activeDir == dir) activeDir = null
         writer.execute { runCatching { out.fd.sync(); out.close() } }
         writer.shutdown()
     }
@@ -204,6 +205,9 @@ class Recorder private constructor(
     companion object {
         private const val TAG = "Recorder"
 
+        /** The folder being recorded into right now, if any: not to be played or deleted. */
+        @Volatile var activeDir: File? = null; private set
+
         /**
          * Starts recording [notebookId] showing [pageId]: makes the folder, snapshots the notebook
          * (on the io thread, so after every write already queued), then starts audio.
@@ -212,6 +216,7 @@ class Recorder private constructor(
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
             val dir = File(Storage.recordingsDir(), "rec_${stamp}_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
             App.io.execute { runCatching { db.snapshotTo(File(dir, "snapshot.sqlite")) }.onFailure { Log.e(TAG, "snapshot", it) } }
+            activeDir = dir
             return Recorder(dir, notebookId, notebookTitle, onError).also { it.begin(pageId) }
         }
     }

@@ -852,47 +852,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         refreshTools()
     }
 
-    /** This notebook's recordings, newest first; tap one to play or delete it. */
-    private fun showRecordings() {
-        val list = Storage.recordingsDir().listFiles { f -> f.isDirectory }.orEmpty()
-            .mapNotNull { dir ->
-                val m = runCatching { org.json.JSONObject(java.io.File(dir, "manifest.json").readText()) }.getOrNull() ?: return@mapNotNull null
-                if (m.optString("notebookId") != notebookId) null else dir to m
-            }
-            .sortedByDescending { it.first.name }
-        if (list.isEmpty()) { alert("這本筆記本還沒有錄影素材。"); return }
-        val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", java.util.Locale.TAIWAN)
-        val labels = list.map { (dir, m) ->
-            val air = m.optLong("airDurationUs") / 1_000_000
-            val segs = m.optJSONObject("audio")?.optJSONArray("segments")?.length() ?: 0
-            val mb = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1e6
-            val done = when {
-                !m.optBoolean("complete") -> "（錄製中）"
-                m.optBoolean("recovered") -> "（中斷後救回）"
-                else -> ""
-            }
-            "%s · %d:%02d · %d 段 · %d 標記 · %.1f MB%s".format(
-                fmt.format(java.util.Date(m.optLong("startedAtWallMs"))), air / 60, air % 60, segs, m.optInt("markers"), mb, done,
-            )
-        }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("錄影素材（文件/BooxNoter/recordings）")
-            .setItems(labels) { _, which ->
-                val dir = list[which].first
-                AlertDialog.Builder(this).setTitle(labels[which])
-                    .setItems(arrayOf("▶ 播放", "刪除")) { _, action ->
-                        if (action == 0) {
-                            startActivity(Intent(this, com.jingjeryen.booxnoter.record.ReplayActivity::class.java)
-                                .putExtra(com.jingjeryen.booxnoter.record.ReplayActivity.EXTRA_DIR, dir.path))
-                        } else {
-                            AlertDialog.Builder(this).setMessage("刪除這份錄影素材？\n${dir.name}")
-                                .setPositiveButton("刪除") { _, _ -> dir.deleteRecursively() }
-                                .setNegativeButton("取消", null).show()
-                        }
-                    }
-                    .setNegativeButton("取消", null).show()
-            }
-            .setNegativeButton("關閉", null).show()
-    }
+    /** This notebook's recordings (SPEC §4.4.1): play, delete one or several. */
+    private fun showRecordings() = com.jingjeryen.booxnoter.record.RecordingsList.show(this, notebookId)
 
     /** Brief visual confirmation of a marker on the toolbar. */
     private fun flashMarker() {
