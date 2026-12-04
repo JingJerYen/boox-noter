@@ -415,6 +415,34 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         }
     }
 
+    /** 清頁: every stroke off this page in one edit, so 復原 brings them all back. */
+    private fun clearPage() {
+        endSelection()
+        val ed = editor ?: return
+        val all = ed.page.all.toList()
+        if (all.isEmpty()) { toast("這頁已經是空的"); return }
+        ed.apply(PageEdit.Remove(all))
+        refreshPanel() // a full flash: a cleared page should leave no ghost behind
+        refreshTools()
+        toast("已清除這頁（按復原可以還原）")
+    }
+
+    /** Long-press on 清頁, or the menu. Not while recording: the event log has no page deletion. */
+    private fun confirmDeletePage() {
+        if (recorder != null) { toast("錄製中不能刪除頁面"); return }
+        if (pages.size <= 1) { toast("至少要保留一頁"); return }
+        AlertDialog.Builder(this).setMessage("刪除第 ${pageIndex + 1} 頁？\n\n整頁會被移除，無法復原。")
+            .setPositiveButton("刪除") { _, _ -> deleteCurrentPage() }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun togglePartialEraser() {
+        partialEraser = !partialEraser
+        getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("partialEraser", partialEraser).apply()
+        refreshTools()
+        toast(if (partialEraser) "局部擦：只擦掉碰到的部分" else "整筆擦：碰到就擦掉整筆")
+    }
+
     private fun deleteCurrentPage() {
         if (pages.size <= 1) { toast("至少要保留一頁"); return }
         val p = pages.removeAt(pageIndex)
@@ -429,6 +457,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         toolbar.setSelected(Icon.PEN, tool == Tool.PEN)
         toolbar.setSelected(Icon.ERASER, tool == Tool.ERASER)
         toolbar.setSelected(Icon.LASSO, tool == Tool.LASSO)
+        toolbar.setLabel(Icon.ERASER, if (partialEraser) "局部擦" else "整筆擦")
         if (!undoCueActive) {
             toolbar.setSelected(Icon.UNDO, false)
             toolbar.setEnabledState(Icon.UNDO, editor?.canUndo == true)
@@ -465,13 +494,16 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             Icon.ERASER -> {
                 val before = heldTool ?: Tool.PEN
                 heldTool = null
-                setTool(
-                    if (heldMs < TAP_MS && !erasedWhileHeld) {
-                        // A tap toggles: pen ↔ eraser.
-                        if (before == Tool.ERASER) Tool.PEN else Tool.ERASER
-                    } else before,
-                )
+                when {
+                    // A tap toggles: pen ↔ eraser.
+                    heldMs < TAP_MS && !erasedWhileHeld -> setTool(if (before == Tool.ERASER) Tool.PEN else Tool.ERASER)
+                    // Held without erasing: switch 整筆擦 ↔ 局部擦 and stay on the eraser.
+                    heldMs in LONG_MS until Long.MAX_VALUE && !erasedWhileHeld -> { togglePartialEraser(); setTool(Tool.ERASER) }
+                    // Hold-to-erase ends: back to the tool from before.
+                    else -> setTool(before)
+                }
             }
+            Icon.CLEAR -> if (heldMs in LONG_MS until Long.MAX_VALUE) confirmDeletePage() else clearPage()
             Icon.PEN -> setTool(Tool.PEN)
             Icon.DOCK -> {
                 toolbar.dock = toolbar.dock.next()
@@ -758,21 +790,14 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             scribbleEnabled = !scribbleEnabled
             getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("scribble", scribbleEnabled).apply()
         }
-        items += (if (partialEraser) "☑ 局部橡皮擦（只擦掉碰到的部分）" else "☐ 局部橡皮擦（只擦掉碰到的部分）") to {
-            partialEraser = !partialEraser
-            getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("partialEraser", partialEraser).apply()
-        }
+        items += (if (partialEraser) "☑ 局部橡皮擦（長按橡皮圖示也能切換）" else "☐ 局部橡皮擦（長按橡皮圖示也能切換）") to { togglePartialEraser() }
         if (onyx == null) {
             items += (if (canvas.fingerDraws) "☑ 手指可書寫" else "☐ 手指可書寫") to {
                 canvas.fingerDraws = !canvas.fingerDraws
                 getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("fingerDraws", canvas.fingerDraws).apply()
             }
         }
-        items += "刪除此頁" to {
-            AlertDialog.Builder(this).setMessage("確定刪除第 ${pageIndex + 1} 頁？")
-                .setPositiveButton("刪除") { _, _ -> deleteCurrentPage() }
-                .setNegativeButton("取消", null).show()
-        }
+        items += "刪除此頁（也可以長按「清頁」）" to { confirmDeletePage() }
         items += "診斷資訊" to { showDiagnostics() }
         items += "回到書庫" to { finish() }
         AlertDialog.Builder(this)
@@ -1122,6 +1147,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         private const val REQ_PAGES = 1
         private const val REQ_MIC = 2
         private const val TAP_MS = 300L
+        private const val LONG_MS = 600L
         private const val MAX_LOADED_PAGES = 6
         /** Live ink width of the lasso loop (page units). */
         private const val LASSO_WIDTH = 2f

@@ -108,4 +108,51 @@ class EditorSmokeTest {
         ShadowLooper.idleMainLooper(4, TimeUnit.SECONDS)
         ctl.pause().stop().destroy()
     }
+
+    @Test
+    fun eraserModeByLongPress_clearPageAndDeletePage() {
+        Storage.accessOverride = true
+        LibraryDb.resetForTests()
+        val nb = LibraryDb.get().create("clear")
+        run {
+            val intent = Intent(ApplicationProvider.getApplicationContext(), EditorActivity::class.java)
+                .putExtra(EditorActivity.EXTRA_ID, nb.id)
+            val ctl = Robolectric.buildActivity(EditorActivity::class.java, intent).setup()
+            val a = ctl.get()
+            val prefs = a.getSharedPreferences("editor", android.content.Context.MODE_PRIVATE)
+            val start = prefs.getBoolean("partialEraser", false)
+
+            // Long-press the eraser without erasing: the mode flips, and a second long-press flips it back.
+            a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 900)
+            assertEquals(!start, prefs.getBoolean("partialEraser", false))
+            a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 900)
+            assertEquals(start, prefs.getBoolean("partialEraser", false))
+            a.onButtonUp(Icon.PEN, heldMs = 50)
+
+            // 清頁 removes everything; 復原 brings it all back.
+            a.line(200f, 400f, 600f, 400f, 1_000)
+            a.line(200f, 600f, 600f, 600f, 2_000)
+            flushIo()
+            a.onButtonUp(Icon.CLEAR, heldMs = 50)
+            flushIo()
+            assertEquals(0, strokeCount(nb.id))
+            a.onButtonUp(Icon.UNDO, heldMs = 50)
+            flushIo()
+            assertEquals(2, strokeCount(nb.id))
+
+            // Long-press 清頁 on a second page: confirm, and the page is gone.
+            a.onButtonUp(Icon.ADD_PAGE, heldMs = 50)
+            flushIo()
+            a.onButtonUp(Icon.CLEAR, heldMs = 900)
+            org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+                .getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            ShadowLooper.idleMainLooper() // the dialog delivers the click through the main looper
+            flushIo()
+            NotebookDb.open(Storage.notebookFile(nb.id)).use { db -> assertEquals(1, db.pages().size) }
+            assertEquals(2, strokeCount(nb.id))
+
+            ShadowLooper.idleMainLooper(4, TimeUnit.SECONDS)
+            ctl.pause().stop().destroy()
+        }
+    }
 }

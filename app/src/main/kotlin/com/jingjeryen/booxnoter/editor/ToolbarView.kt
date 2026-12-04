@@ -19,7 +19,7 @@ enum class Dock {
     fun next() = entries[(ordinal + 1) % entries.size]
 }
 
-enum class Icon { DOCK, PEN, ERASER, LASSO, UNDO, REFRESH, PREV, NEXT, ADD_PAGE, PAGES, RECORD, MENU, PAUSE, RESUME, MARK, STOP }
+enum class Icon { DOCK, PEN, ERASER, LASSO, UNDO, REFRESH, PREV, NEXT, ADD_PAGE, CLEAR, PAGES, RECORD, MENU, PAUSE, RESUME, MARK, STOP }
 
 /**
  * Always-visible toolbar with large, high-contrast buttons (SPEC §3.2). Selected tools are
@@ -77,7 +77,7 @@ class ToolbarView(context: Context) : ViewGroup(context) {
         val EDIT_ITEMS = listOf(
             Icon.DOCK to "位置", Icon.PEN to "鉛筆", Icon.ERASER to "橡皮", Icon.LASSO to "套索",
             Icon.UNDO to "復原", Icon.REFRESH to "刷新", Icon.PREV to "上頁", Icon.NEXT to "下頁", Icon.ADD_PAGE to "加頁",
-            Icon.PAGES to "總覽", Icon.RECORD to "錄製", Icon.MENU to "選單",
+            Icon.CLEAR to "清頁", Icon.PAGES to "總覽", Icon.RECORD to "錄製", Icon.MENU to "選單",
         )
 
         /** While recording: the cut/marker/stop controls replace lasso, record and menu. */
@@ -85,7 +85,7 @@ class ToolbarView(context: Context) : ViewGroup(context) {
             Icon.DOCK to "位置", Icon.PEN to "鉛筆", Icon.ERASER to "橡皮", Icon.UNDO to "復原", Icon.REFRESH to "刷新",
             if (paused) Icon.RESUME to "繼續" else Icon.PAUSE to "暫停",
             Icon.MARK to "標記", Icon.STOP to "停止",
-            Icon.PREV to "上頁", Icon.NEXT to "下頁", Icon.ADD_PAGE to "加頁", Icon.PAGES to "總覽",
+            Icon.PREV to "上頁", Icon.NEXT to "下頁", Icon.ADD_PAGE to "加頁", Icon.CLEAR to "清頁", Icon.PAGES to "總覽",
         )
     }
 
@@ -244,6 +244,12 @@ class ToolbarView(context: Context) : ViewGroup(context) {
                     c.drawRect(x(5f), x(3f), x(19f), x(21f), fg)
                     c.drawLine(x(12f), x(8f), x(12f), x(16f), fg)
                     c.drawLine(x(8f), x(12f), x(16f), x(12f), fg)
+                }
+                Icon.CLEAR -> {
+                    // A page with a cross: clear it (long-press: delete it).
+                    c.drawRect(x(5f), x(3f), x(19f), x(21f), fg)
+                    c.drawLine(x(8.5f), x(8.5f), x(15.5f), x(15.5f), fg)
+                    c.drawLine(x(15.5f), x(8.5f), x(8.5f), x(15.5f), fg)
                 }
                 Icon.PAGES -> {
                     for (r in 0..1) for (col in 0..1) {
