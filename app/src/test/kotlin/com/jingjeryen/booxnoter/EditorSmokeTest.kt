@@ -97,10 +97,10 @@ class EditorSmokeTest {
             assertEquals(pages[1].id.toString(), db.meta("open_page"))
         }
 
-        // Tap the eraser (latch), erase the new stroke, tap again (back to pencil), write.
+        // Tap the eraser (latch), erase the new stroke, back to the pencil, write.
         a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 80)
         a.onPenDown(500f, 980f, 0.5f, 10_000, eraserTip = false); a.onPenMove(500f, 1020f, 0.5f, 10_050); a.onPenUp(10_100)
-        a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 80)
+        a.onButtonUp(Icon.PEN, heldMs = 80)
         a.line(300f, 1200f, 700f, 1200f, 11_000)
         flushIo()
         assertEquals(4, strokeCount(nb.id))
@@ -110,7 +110,7 @@ class EditorSmokeTest {
     }
 
     @Test
-    fun eraserModeByLongPress_clearPageAndDeletePage() {
+    fun eraserModeByTap_clearPageAndDeletePage() {
         Storage.accessOverride = true
         LibraryDb.resetForTests()
         val nb = LibraryDb.get().create("clear")
@@ -122,10 +122,17 @@ class EditorSmokeTest {
             val prefs = a.getSharedPreferences("editor", android.content.Context.MODE_PRIVATE)
             val start = prefs.getBoolean("partialEraser", false)
 
-            // Long-press the eraser without erasing: the mode flips, and a second long-press flips it back.
-            a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 900)
+            // First tap picks up the eraser; each further tap flips 整筆擦 ↔ 局部擦, however long it is held.
+            a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 80)
+            assertEquals(start, prefs.getBoolean("partialEraser", false))
+            a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 80)
             assertEquals(!start, prefs.getBoolean("partialEraser", false))
             a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 900)
+            assertEquals(start, prefs.getBoolean("partialEraser", false))
+            // Holding it while erasing is hold-to-erase: no switch.
+            a.onButtonDown(Icon.ERASER)
+            a.onPenDown(900f, 1500f, 0.5f, 500, eraserTip = false); a.onPenUp(550)
+            a.onButtonUp(Icon.ERASER, heldMs = 900)
             assertEquals(start, prefs.getBoolean("partialEraser", false))
             a.onButtonUp(Icon.PEN, heldMs = 50)
 

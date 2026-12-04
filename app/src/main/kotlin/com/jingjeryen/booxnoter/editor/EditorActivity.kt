@@ -495,12 +495,13 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
                 val before = heldTool ?: Tool.PEN
                 heldTool = null
                 when {
-                    // A tap toggles: pen ↔ eraser.
-                    heldMs < TAP_MS && !erasedWhileHeld -> setTool(if (before == Tool.ERASER) Tool.PEN else Tool.ERASER)
-                    // Held without erasing: switch 整筆擦 ↔ 局部擦 and stay on the eraser.
-                    heldMs in LONG_MS until Long.MAX_VALUE && !erasedWhileHeld -> { togglePartialEraser(); setTool(Tool.ERASER) }
-                    // Hold-to-erase ends: back to the tool from before.
-                    else -> setTool(before)
+                    // Hold-to-erase ends (or the touch was cancelled): back to the tool from before.
+                    erasedWhileHeld || heldMs == Long.MAX_VALUE -> setTool(before)
+                    // Pressed without erasing, already on the eraser: switch 整筆擦 ↔ 局部擦.
+                    // (Back to writing is the 鉛筆 button.)
+                    before == Tool.ERASER -> { togglePartialEraser(); setTool(Tool.ERASER) }
+                    // From any other tool: pick up the eraser.
+                    else -> setTool(Tool.ERASER)
                 }
             }
             Icon.CLEAR -> if (heldMs in LONG_MS until Long.MAX_VALUE) confirmDeletePage() else clearPage()
@@ -790,7 +791,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             scribbleEnabled = !scribbleEnabled
             getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("scribble", scribbleEnabled).apply()
         }
-        items += (if (partialEraser) "☑ 局部橡皮擦（長按橡皮圖示也能切換）" else "☐ 局部橡皮擦（長按橡皮圖示也能切換）") to { togglePartialEraser() }
+        items += (if (partialEraser) "☑ 局部橡皮擦（在橡皮擦上再點一下也能切換）" else "☐ 局部橡皮擦（在橡皮擦上再點一下也能切換）") to { togglePartialEraser() }
         if (onyx == null) {
             items += (if (canvas.fingerDraws) "☑ 手指可書寫" else "☐ 手指可書寫") to {
                 canvas.fingerDraws = !canvas.fingerDraws
@@ -991,6 +992,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     override fun onPenDown(x: Float, y: Float, pressure: Float, eventTimeMs: Long, eraserTip: Boolean) {
         erasingGesture = eraserTip || tool == Tool.ERASER
         if (erasingGesture) {
+            if (heldTool != null) erasedWhileHeld = true
             erasing.clear()
             lastX = x; lastY = y
             if (partialEraser) {
@@ -1146,7 +1148,6 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         const val EXTRA_ID = "notebook_id"
         private const val REQ_PAGES = 1
         private const val REQ_MIC = 2
-        private const val TAP_MS = 300L
         private const val LONG_MS = 600L
         private const val MAX_LOADED_PAGES = 6
         /** Live ink width of the lasso loop (page units). */
