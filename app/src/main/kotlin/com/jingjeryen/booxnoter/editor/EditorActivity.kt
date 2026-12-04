@@ -30,9 +30,8 @@ import com.jingjeryen.booxnoter.core.Box
 import com.jingjeryen.booxnoter.core.Ids
 import com.jingjeryen.booxnoter.core.Lasso
 import com.jingjeryen.booxnoter.core.PartialEraser
-import com.jingjeryen.booxnoter.core.PdfBookmark
-import com.jingjeryen.booxnoter.core.PdfExport
-import com.jingjeryen.booxnoter.core.PdfPage
+import com.jingjeryen.booxnoter.storage.NotebookExport
+import com.jingjeryen.booxnoter.drive.DriveSync
 import com.jingjeryen.booxnoter.core.StrokeCopies
 import com.jingjeryen.booxnoter.core.PageContent
 import com.jingjeryen.booxnoter.core.PageEdit
@@ -267,7 +266,12 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         saveThumbnail()
         if (::db.isInitialized) {
             val count = pages.size
-            App.io.execute { runCatching { LibraryDb.get().touch(notebookId, count) } }
+            val app = applicationContext
+            App.io.execute {
+                runCatching { LibraryDb.get().touch(notebookId, count) }
+                // Queued behind every stroke write, so the upload's snapshot has them all.
+                DriveSync.schedule(app)
+            }
         }
     }
 
@@ -620,23 +624,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val wait = AlertDialog.Builder(this).setMessage("匯出 PDF 中…").setCancelable(false).show()
         val title = runCatching { LibraryDb.get().get(notebookId)?.title }.getOrNull()?.ifBlank { null } ?: "筆記"
         App.io.execute {
-            val result = runCatching {
-                val infos = db.pages()
-                val summaries = db.pageSummaries().associateBy { it.id }
-                val pdfPages = infos.map { PdfPage(it.width, it.height, it.background, db.strokes(it.id)) }
-                val marks = Chapters.of(infos.map { summaries[it.id]?.hasTitle == true })
-                    .filter { it.titlePage != null }
-                    .map { c -> PdfBookmark(summaries[infos[c.first].id]?.titleText ?: "第 ${c.number} 章", c.first) }
-                val file = File(Storage.exportsDir(), Storage.safeFileName(title) + ".pdf")
-                val tmp = File(file.path + ".tmp")
-                tmp.outputStream().buffered().use { PdfExport.write(it, title, pdfPages, marks) }
-                file.delete()
-                check(tmp.renameTo(file)) { "cannot rename ${tmp.name}" }
-                Triple(file, infos.size, marks.size)
-            }
+            val result = runCatching { NotebookExport.pdf(db, title) }
             main.post {
                 wait.dismiss()
-                result.onSuccess { (f, n, chapters) ->
+                result.onSuccess { pdf ->
+                    val f = pdf.file; val n = pdf.pages; val chapters = pdf.chapters
                     val size = if (f.length() < 1_000_000) "${(f.length() + 999) / 1000} KB" else "%.1f MB".format(f.length() / 1e6)
                     alert("已匯出 $n 頁、$chapters 個章節書籤（$size）。\n文件/BooxNoter/exports/${f.name}")
                 }.onFailure { alert("匯出失敗：${it.message}") }
@@ -829,6 +821,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
                 r.stop()
                 recorder = null
                 updateRecordingUi()
+                val app = applicationContext
+                App.io.execute { DriveSync.schedule(app) } // after the recorder's snapshot, also on io
                 val air = r.airUs() / 1_000_000
                 alert("錄製完成，影片長度 %d:%02d。\n素材在：文件/BooxNoter/recordings/%s".format(air / 60, air % 60, r.dir.name))
             }

@@ -7,3 +7,4 @@ local.properties
 captures/
 *.keystore
 *.jks
+hs_err_pid*.log

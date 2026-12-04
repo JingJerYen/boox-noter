@@ -19,6 +19,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.jingjeryen.booxnoter.BuildConfig
+import com.jingjeryen.booxnoter.drive.DriveAuth
+import com.jingjeryen.booxnoter.drive.DriveState
+import com.jingjeryen.booxnoter.drive.DriveSync
 import com.jingjeryen.booxnoter.editor.EditorActivity
 import com.jingjeryen.booxnoter.storage.FolderInfo
 import com.jingjeryen.booxnoter.storage.LibraryDb
@@ -62,7 +65,53 @@ class LibraryActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (!Storage.hasAccess()) showPermissionScreen() else showLibrary()
+        if (!Storage.hasAccess()) showPermissionScreen() else { showLibrary(); DriveSync.schedule(this) }
+    }
+
+    // ---- Google Drive (SPEC §7) ----
+
+    /** Connect, or see the last upload and upload now / disconnect. */
+    private fun showDrive() {
+        val state = DriveState.load(this)
+        val what = "只在 Wi-Fi 下上傳：筆記本（.bnote 和 PDF）、錄影素材、當機日誌，放在 Google Drive 的「BooxNoter」資料夾。只能存取本 app 自己建立的檔案。"
+        if (!state.connected) {
+            AlertDialog.Builder(this).setTitle("Google Drive").setMessage(what)
+                .setPositiveButton("連接 Google Drive") { _, _ -> connectDrive() }
+                .setNegativeButton("取消", null).show()
+            return
+        }
+        val last = if (state.lastRunAt > 0) dateFmt.format(Date(state.lastRunAt)) else "還沒上傳過"
+        val status = buildString {
+            append("已連接。$what\n\n上次：$last")
+            if (state.lastResult.isNotEmpty()) append("\n").append(state.lastResult)
+            if (state.lastError.isNotEmpty()) append("\n⚠ ").append(state.lastError)
+        }
+        AlertDialog.Builder(this).setTitle("Google Drive").setMessage(status)
+            .setPositiveButton("立即上傳") { _, _ -> DriveSync.schedule(this); toastLike("已排入上傳，連上 Wi-Fi 就會開始。稍後再打開這裡看結果。") }
+            .setNeutralButton("中斷連接") { _, _ ->
+                DriveSync.cancel(this)
+                DriveState.load(this).apply { connected = false; save() }
+            }
+            .setNegativeButton("關閉", null).show()
+    }
+
+    private fun connectDrive() {
+        DriveAuth.connect(this) { result ->
+            result.onSuccess {
+                DriveState.load(this).apply { connected = true; save() }
+                DriveSync.schedule(this)
+                toastLike("已連接 Google Drive，連上 Wi-Fi 就會開始上傳。")
+            }.onFailure {
+                toastLike("連接失敗：${it.message}\n\n若顯示錯誤代碼 10（DEVELOPER_ERROR），通常是 Google Cloud 的 Android 用戶端還沒建立，或套件名稱、SHA-1 不符。")
+            }
+        }
+    }
+
+    @Deprecated("Activity result API needs AndroidX; the platform callback is fine here.")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        DriveAuth.onActivityResult(this, requestCode, data)
     }
 
     @Deprecated("Platform back handling; no AndroidX.")
@@ -97,6 +146,7 @@ class LibraryActivity : Activity() {
         header += text("BooxNoter", 38f, bold = true).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        header += bigButton("雲端") { showDrive() }
         header += bigButton("＋ 資料夾") { promptText("新增資料夾", "") { lib.createFolder(it, folderId); refresh() } }
         header += bigButton("＋ 筆記本") {
             promptText("新增筆記本", "") { title -> openNotebook(lib.create(title, folderId)) }

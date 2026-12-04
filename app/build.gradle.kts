@@ -87,6 +87,10 @@ dependencies {
     // RxJava 2, which the Onyx SDK runs on.
     implementation("io.reactivex.rxjava2:rxjava:2.2.21")
     implementation("io.reactivex.rxjava2:rxandroid:2.1.1")
+    // Google Drive upload (SPEC §7): AuthorizationClient for the drive.file token; WorkManager
+    // (already here through ML Kit) to upload on Wi-Fi in the background.
+    implementation("com.google.android.gms:play-services-auth:21.3.0")
+    implementation("androidx.work:work-runtime:2.7.1")
 
     // Renders views and ink to PNG on the JVM (native graphics) — our substitute for a device.
     testImplementation("junit:junit:4.13.2")
