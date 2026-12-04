@@ -143,10 +143,21 @@ class ToolbarView(context: Context) : ViewGroup(context) {
         override fun onTouchEvent(ev: MotionEvent): Boolean {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downAt = ev.eventTime; listener?.onButtonDown(icon) }
-                MotionEvent.ACTION_UP -> listener?.onButtonUp(icon, ev.eventTime - downAt)
-                MotionEvent.ACTION_CANCEL -> listener?.onButtonUp(icon, Long.MAX_VALUE)
+                MotionEvent.ACTION_UP -> releaseLater(ev.eventTime - downAt)
+                MotionEvent.ACTION_CANCEL -> releaseLater(Long.MAX_VALUE)
             }
             return true
+        }
+
+        /**
+         * Reports the release after this touch event is dispatched. A release can swap the whole
+         * button set ([setItems], e.g. record → recording controls); doing that while this button
+         * is still dispatching its own touch left the toolbar with a null child on BOOX, and the
+         * next layout pass crashed (NPE in ViewGroup.dispatchCollectViewAttributes).
+         */
+        private fun releaseLater(heldMs: Long) {
+            val l = listener ?: return
+            this@ToolbarView.post { l.onButtonUp(icon, heldMs) }
         }
 
         override fun onDraw(c: Canvas) {

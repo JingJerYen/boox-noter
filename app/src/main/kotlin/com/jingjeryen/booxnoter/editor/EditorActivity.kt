@@ -46,6 +46,7 @@ import com.jingjeryen.booxnoter.pen.MainTimer
 import com.jingjeryen.booxnoter.pen.Onyx
 import com.jingjeryen.booxnoter.pen.OnyxPen
 import com.jingjeryen.booxnoter.pen.OnyxPenListener
+import com.jingjeryen.booxnoter.pen.PenClock
 import com.jingjeryen.booxnoter.pen.RawDrawingController
 import com.jingjeryen.booxnoter.pen.RawGesture
 import com.jingjeryen.booxnoter.pen.ScreenArea
@@ -737,7 +738,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         }
 
         val t0 = g.ts[0]
-        val b = StrokeBuilder(penWidth, System.currentTimeMillis() - (g.ts[g.size - 1] - t0), g.size)
+        val b = StrokeBuilder(penWidth, PenClock.strokeStartWallMs(t0, g.ts[g.size - 1], System.currentTimeMillis()), g.size)
         for (i in 0 until g.size) b.add(xs[i], ys[i], g.ps[i], (g.ts[i] - t0).toInt())
         val stroke = b.build(Ids.next())
         val pause = t0 - lastRawEndTs
@@ -764,6 +765,10 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
      * editor session are logged next to the system clocks, to Documents/BooxNoter/logs.
      */
     private fun logClock(g: RawGesture) {
+        val now = System.currentTimeMillis()
+        val last = g.ts[g.size - 1]
+        // Every gesture, to logcat: how late it reached the editor, and whether its clock was trusted.
+        Log.d("PenClock", "gesture n=${g.size} dur=${last - g.ts[0]} ms lag=${now - last} ms wall=${PenClock.isWallClock(last, now)}")
         if (clockSamples >= 10) return
         clockSamples++
         val line = "tpFirst=${g.ts[0]} tpLast=${g.ts[g.size - 1]} n=${g.size} uptime=${SystemClock.uptimeMillis()} " +

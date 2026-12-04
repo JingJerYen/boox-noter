@@ -16,8 +16,8 @@ import com.onyx.android.sdk.pen.data.TouchPointList
 import com.onyx.android.sdk.pen.style.StrokeStyle
 
 /**
- * One finished pen gesture from the firmware, in host-view pixels. [ts] are TouchPoint timestamps
- * (milliseconds; which clock is still to be confirmed on the device — see SPEC risk 3).
+ * One finished pen gesture from the firmware, in host-view pixels. [ts] are TouchPoint timestamps:
+ * wall-clock milliseconds on the Go 10.3 (see [PenClock], SPEC risk 3).
  */
 class RawGesture(val xs: FloatArray, val ys: FloatArray, val ps: FloatArray, val ts: LongArray) {
     val size get() = xs.size

@@ -181,8 +181,8 @@ class Recorder private constructor(
             .put("notebookTitle", notebookTitle)
             .put("startedAtWallMs", wall0)
             .put("clock", "elapsedRealtime (µs since start)")
-            // How stroke start times were obtained; to be refined once pen-clock.txt settles it (SPEC risk 3).
-            .put("strokeTime", "wall-clock estimate at pen-up minus stroke duration")
+            // How stroke start times were obtained (SPEC risk 3, PenClock).
+            .put("strokeTime", "pen timestamp of the first point (wall clock); estimate at pen-up minus duration if the pen uses another clock")
             .put("pageSize", JSONObject().put("portrait", JSONArray(listOf(PageLayout.PORTRAIT_W, PageLayout.PORTRAIT_H)))
                 .put("landscape", JSONArray(listOf(PageLayout.PORTRAIT_H, PageLayout.PORTRAIT_W))))
             .put("videoFrame", JSONObject().put("background", PageLayout.RECORD_BACKGROUND)
