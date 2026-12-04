@@ -17,6 +17,10 @@ object PageLayout {
     /** Height of the chapter title band at the top of every page (SPEC §3.5), in page units. */
     const val TITLE_BAND = 150f
 
+    /** Template spacing (page units), shared by the screen renderer and the PDF export. */
+    const val GRID = 60f
+    const val LINE_GAP = 70f
+
     /**
      * A stroke belongs to the title band when the centre of its bounds lies inside the band.
      * The same rule is used in SQL on the stored bounds columns: `(top + bottom) / 2 < TITLE_BAND`.

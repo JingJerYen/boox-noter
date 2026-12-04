@@ -25,6 +25,11 @@ object Storage {
     fun notebooksDir() = File(root(), "notebooks").apply { mkdirs() }
     fun logsDir() = File(root(), "logs").apply { mkdirs() }
     fun recordingsDir() = File(root(), "recordings").apply { mkdirs() }
+    fun exportsDir() = File(root(), "exports").apply { mkdirs() }
+
+    /** A notebook title as a file name: characters Windows, Android or Drive reject become "_". */
+    fun safeFileName(title: String): String =
+        title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().trimEnd('.').ifEmpty { "notebook" }.take(80)
     fun libraryFile() = File(root(), "library.sqlite")
     fun notebookFile(id: String) = File(notebooksDir(), "$id.bnote")
 }

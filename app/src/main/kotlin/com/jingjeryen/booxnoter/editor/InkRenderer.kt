@@ -30,8 +30,8 @@ enum class Background(val key: String, val label: String) {
 object InkRenderer {
     private const val TITLE_BAND = PageLayout.TITLE_BAND
 
-    private const val GRID = 60f
-    private const val LINE_GAP = 70f
+    private const val GRID = PageLayout.GRID
+    private const val LINE_GAP = PageLayout.LINE_GAP
 
     private val ink = Paint().apply {
         color = 0xFF000000.toInt(); style = Paint.Style.FILL; isAntiAlias = true
