@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -82,6 +83,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private lateinit var toolbar: ToolbarView
     private lateinit var layout: EditorLayout
     private lateinit var titleButton: TextView
+    /** Shown at the page's bottom-right while something is copied (M3): tap pastes, long press forgets. */
+    private lateinit var pasteButton: TextView
     private val main = Handler(Looper.getMainLooper())
 
     // BOOX raw drawing (null elsewhere).
@@ -156,7 +159,22 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             setPadding(10, 0, 10, 0)
             setOnClickListener { recognizeTitle() }
         }
-        layout = EditorLayout(this, toolbar, canvas, titleButton) { content, _ -> onLayoutChanged(content) }
+        pasteButton = TextView(this).apply {
+            gravity = Gravity.CENTER
+            textSize = 20f
+            maxLines = 1
+            setTextColor(Color.WHITE)
+            background = ColorDrawable(Color.BLACK)
+            visibility = View.GONE
+            setOnClickListener { paste() }
+            setOnLongClickListener {
+                clipboard = emptyList()
+                updatePasteButton()
+                toast("已清除複製的內容")
+                true
+            }
+        }
+        layout = EditorLayout(this, toolbar, canvas, titleButton, pasteButton) { content, _ -> onLayoutChanged(content) }
         setContentView(layout)
         enterImmersive()
         setUpPen(prefs.getBoolean("fingerDraws", !Onyx.available))
@@ -173,7 +191,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private fun setUpPen(fingerDraws: Boolean) {
         // The pen must not draw on the toolbar or the title button (fingers use those).
         val pen = OnyxPen.createOrNull(canvas, this) {
-            canvas.pageRectOnScreen() to listOf(layout.toolbarRect(), layout.titleButtonRect())
+            canvas.pageRectOnScreen() to listOf(layout.toolbarRect(), layout.titleButtonRect(), layout.pasteButtonRect())
         }
         if (pen == null) {
             canvas.fingerDraws = fingerDraws
@@ -525,13 +543,13 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
 
         override fun copy(strokes: List<Stroke>) {
             putOnClipboard(strokes)
-            toast("已複製 ${strokes.size} 筆。到任何一頁按「選單 → 貼上」")
+            toast("已複製 ${strokes.size} 筆。到任何一頁按右下角的「貼上」")
         }
 
         override fun cut(strokes: List<Stroke>) {
             putOnClipboard(strokes)
             delete(strokes)
-            toast("已剪下 ${strokes.size} 筆。到任何一頁按「選單 → 貼上」")
+            toast("已剪下 ${strokes.size} 筆。到任何一頁按右下角的「貼上」")
         }
 
         override fun delete(strokes: List<Stroke>) {
@@ -547,6 +565,22 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private fun putOnClipboard(strokes: List<Stroke>) {
         clipboard = strokes.toList()
         clipboardPage = pages.getOrNull(pageIndex)?.id ?: 0L
+        updatePasteButton()
+    }
+
+    /**
+     * Shows the paste button while something is copied. The pen must not draw on it, so a change
+     * of visibility opens a new raw-drawing session with the new exclude rects (after layout).
+     */
+    private fun updatePasteButton() {
+        val show = clipboard.isNotEmpty()
+        pasteButton.text = "貼上 ${clipboard.size} 筆"
+        val want = if (show) View.VISIBLE else View.GONE
+        if (pasteButton.visibility == want) return
+        pasteButton.visibility = want
+        layout.requestLayout()
+        val r = raw ?: return
+        main.post { if (canvas.surfaceReady) r.rebuildSession() }
     }
 
     /**
@@ -1117,13 +1151,23 @@ private class EditorLayout(
     private val toolbar: ToolbarView,
     private val canvas: PageCanvasView,
     private val titleButton: TextView,
+    private val pasteButton: TextView,
     private val onAreas: (content: Rect, toolbar: Rect) -> Unit,
 ) : ViewGroup(context) {
 
     private val lastContent = Rect()
 
     init {
-        addView(canvas); addView(toolbar); addView(titleButton)
+        addView(canvas); addView(toolbar); addView(titleButton); addView(pasteButton)
+    }
+
+    /** The paste button's place: the page's bottom-right corner, on screen; empty while hidden. */
+    fun pasteButtonRect(): Rect {
+        if (pasteButton.visibility != View.VISIBLE) return Rect()
+        val page = canvas.pageRectOnScreen()
+        if (page.isEmpty) return Rect()
+        val right = page.right - 16; val bottom = page.bottom - 16
+        return Rect(right - PASTE_BUTTON_W, bottom - PASTE_BUTTON_H, right, bottom)
     }
 
     fun toolbarRect() = Rect(toolbar.left, toolbar.top, toolbar.right, toolbar.bottom)
@@ -1148,6 +1192,7 @@ private class EditorLayout(
         if (toolbar.dock.vertical) toolbar.measure(exact(TOOLBAR_PX), exact(h)) else toolbar.measure(exact(w), exact(TOOLBAR_PX))
         val tb = titleButtonRect()
         titleButton.measure(exact(maxOf(tb.width(), 1)), exact(maxOf(tb.height(), 1)))
+        pasteButton.measure(exact(PASTE_BUTTON_W), exact(PASTE_BUTTON_H))
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -1170,11 +1215,15 @@ private class EditorLayout(
             titleButton.measure(exact(tb.width()), exact(tb.height()))
         }
         titleButton.layout(tb.left, tb.top, tb.right, tb.bottom)
+        val pb = pasteButtonRect()
+        if (!pb.isEmpty) pasteButton.layout(pb.left, pb.top, pb.right, pb.bottom)
     }
 
     companion object {
         /** ≈12.7 mm on the 300 ppi Go 10.3 panel. */
         const val TOOLBAR_PX = 150
         const val TITLE_BUTTON_W = 230
+        const val PASTE_BUTTON_W = 260
+        const val PASTE_BUTTON_H = 100
     }
 }

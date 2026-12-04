@@ -55,6 +55,12 @@ class LassoEditorTest {
         else -> null
     }
 
+    private fun findPasteButton(v: View): android.widget.TextView? = when {
+        v is android.widget.TextView && v.visibility == View.VISIBLE && v.text.startsWith("貼上") -> v
+        v is ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { findPasteButton(v.getChildAt(it)) }
+        else -> null
+    }
+
     /** View coordinates of a page point. */
     private fun PageCanvasView.viewPoint(x: Float, y: Float): Pair<Float, Float> {
         val r = viewRect(Box(x, y, x, y))
@@ -103,6 +109,22 @@ class LassoEditorTest {
         val moved = strokes(nb.id).first { it.id == first.id }
         assertEquals(500f, moved.ys[0], 2f)
         assertEquals(2, strokes(nb.id).size)
+
+        // Copy (the selection's 複製 button), then the paste button at the page's corner pastes a copy.
+        assertTrue(findPasteButton(a.window.decorView) == null)
+        val actionsField = EditorActivity::class.java.getDeclaredField("selectionActions").apply { isAccessible = true }
+        val actions = actionsField.get(a) as com.jingjeryen.booxnoter.editor.LassoSelection.Actions
+        actions.copy(listOf(moved))
+        val paste = findPasteButton(a.window.decorView)!!
+        assertEquals("貼上 1 筆", paste.text.toString())
+        paste.performClick()
+        flushIo()
+        assertEquals(3, strokes(nb.id).size)
+        a.onButtonUp(Icon.UNDO, heldMs = 50) // undo the paste
+        flushIo()
+        assertEquals(2, strokes(nb.id).size)
+        paste.performLongClick() // forget the copy: the button goes away
+        assertTrue(findPasteButton(a.window.decorView) == null)
 
         // Latch the eraser (ends the selection) and wipe across the middle of the second line.
         a.onButtonDown(Icon.ERASER); a.onButtonUp(Icon.ERASER, heldMs = 80)
