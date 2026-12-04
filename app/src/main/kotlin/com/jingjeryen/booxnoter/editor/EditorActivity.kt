@@ -852,7 +852,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         refreshTools()
     }
 
-    /** This notebook's recordings, newest first; tap one to delete it. Upload comes with M5. */
+    /** This notebook's recordings, newest first; tap one to play or delete it. */
     private fun showRecordings() {
         val list = Storage.recordingsDir().listFiles { f -> f.isDirectory }.orEmpty()
             .mapNotNull { dir ->
@@ -866,7 +866,11 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             val air = m.optLong("airDurationUs") / 1_000_000
             val segs = m.optJSONObject("audio")?.optJSONArray("segments")?.length() ?: 0
             val mb = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } / 1e6
-            val done = if (m.optBoolean("complete")) "" else "（未正常結束）"
+            val done = when {
+                !m.optBoolean("complete") -> "（錄製中）"
+                m.optBoolean("recovered") -> "（中斷後救回）"
+                else -> ""
+            }
             "%s · %d:%02d · %d 段 · %d 標記 · %.1f MB%s".format(
                 fmt.format(java.util.Date(m.optLong("startedAtWallMs"))), air / 60, air % 60, segs, m.optInt("markers"), mb, done,
             )

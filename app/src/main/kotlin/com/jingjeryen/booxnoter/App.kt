@@ -18,6 +18,8 @@ class App : Application() {
         super.onCreate()
         installCrashLogger()
         Onyx.init(this)
+        // A recording cut short by a crash: rebuild it or clear it away (none can be running yet).
+        io.execute { runCatching { com.jingjeryen.booxnoter.record.RecordingRecovery.run() } }
     }
 
     /** Writes uncaught exceptions to Documents/BooxNoter/logs so they reach Drive (no adb needed). */
