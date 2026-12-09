@@ -822,37 +822,41 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         AlertDialog.Builder(this).setTitle("診斷資訊").setMessage(msg).setPositiveButton("好", null).show()
     }
 
+    /**
+     * 選單: only what has no quicker way in. Pen width (second tap on 鉛筆), eraser mode (second tap
+     * on 橡皮), paste (the button on the page), deleting a page (long-press 清頁) and going back
+     * (the system back key) live where they are used.
+     */
     private fun showMenu() {
         val info = pages[pageIndex]
-        val items = mutableListOf<Pair<String, () -> Unit>>()
-        if (info.width <= info.height) for (bg in Background.entries.filter { it.forPortrait }) {
-            val mark = if (bg.key == info.background) "● " else "○ "
-            items += "${mark}背景：${bg.label}" to { setBackground(bg) }
-        }
-        if (clipboard.isNotEmpty()) items += "貼上（${clipboard.size} 筆）" to { paste() }
-        items += "匯出 PDF（整本，含章節書籤）" to { exportPdf() }
-        items += "＋ 新增錄影頁（橫式 16:9）" to { addRecordPage() }
-        items += "錄影素材…" to { showRecordings() }
-        items += (if (scribbleEnabled) "☑ 塗抹刪除" else "☐ 塗抹刪除") to {
-            scribbleEnabled = !scribbleEnabled
-            getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("scribble", scribbleEnabled).apply()
-        }
-        items += "筆的粗細：${mm(penWidthMm)}…（在鉛筆上再點一下也可以）" to { showPenWidths() }
-        items += (if (partialEraser) "☑ 局部橡皮擦（在橡皮擦上再點一下也能切換）" else "☐ 局部橡皮擦（在橡皮擦上再點一下也能切換）") to { togglePartialEraser() }
-        if (onyx == null) {
-            items += (if (canvas.fingerDraws) "☑ 手指可書寫" else "☐ 手指可書寫") to {
-                canvas.fingerDraws = !canvas.fingerDraws
-                getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("fingerDraws", canvas.fingerDraws).apply()
+        val title = runCatching { LibraryDb.get().get(notebookId)?.title }.getOrNull() ?: ""
+        val recordings = runCatching { com.jingjeryen.booxnoter.record.RecordingsList.load(notebookId).size }.getOrDefault(0)
+        MenuSheet.show(this) {
+            header(title.ifEmpty { "筆記本" }, "第 ${pageIndex + 1} 頁，共 ${pages.size} 頁")
+            if (info.width <= info.height) {
+                section("這一頁的背景")
+                tiles(Background.entries.filter { it.forPortrait }.map { bg ->
+                    MenuSheet.Tile(bg.label, bg.key == info.background, { c, w, h ->
+                        // A corner of a page at a readable scale, so the pattern shows.
+                        val s = w / 420f
+                        c.scale(s, s)
+                        InkRenderer.drawBackground(c, bg, 420f, h / s)
+                    }) { setBackground(bg) }
+                })
             }
+            section("這本筆記")
+            row("匯出 PDF", "整本，含章節書籤") { exportPdf() }
+            row("新增錄影頁", "橫式 16:9，接在這一頁後面") { addRecordPage() }
+            row("錄影素材", if (recordings == 0) "還沒有" else "$recordings 份，可以播放或刪除") { showRecordings() }
+            if (onyx == null) {
+                row(if (canvas.fingerDraws) "手指可書寫：開" else "手指可書寫：關", "沒有 BOOX 筆時用") {
+                    canvas.fingerDraws = !canvas.fingerDraws
+                    getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("fingerDraws", canvas.fingerDraws).apply()
+                }
+            }
+            footer("v${com.jingjeryen.booxnoter.BuildConfig.VERSION_NAME} · 診斷資訊") { showDiagnostics() }
         }
-        items += "刪除此頁（也可以長按「清頁」）" to { confirmDeletePage() }
-        items += "診斷資訊" to { showDiagnostics() }
-        items += "回到書庫" to { finish() }
-        AlertDialog.Builder(this)
-            .setItems(items.map { it.first }.toTypedArray()) { _, which -> items[which].second() }
-            .show()
     }
-
     private fun setBackground(bg: Background) {
         val info = pages[pageIndex]
         pages[pageIndex] = info.copy(background = bg.key)
