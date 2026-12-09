@@ -149,7 +149,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val prefs = getSharedPreferences("editor", Context.MODE_PRIVATE)
         scribbleEnabled = prefs.getBoolean("scribble", true)
         partialEraser = prefs.getBoolean("partialEraser", false)
-        penWidthMm = prefs.getFloat("penWidthMm", DEFAULT_PEN_MM)
+        // A width no longer offered (the first set started at 0.2 mm) falls back to the default.
+        penWidthMm = prefs.getFloat("penWidthMm", DEFAULT_PEN_MM).takeIf { it in PEN_WIDTHS_MM } ?: DEFAULT_PEN_MM
 
         canvas = PageCanvasView(this).apply { listener = this@EditorActivity }
         toolbar = ToolbarView(this).apply {
@@ -1196,9 +1197,9 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         private const val REQ_MIC = 2
         private const val LONG_MS = 600L
         private const val A4_WIDTH_MM = 210f
-        private const val DEFAULT_PEN_MM = 0.2f
-        private val PEN_WIDTHS_MM = listOf(0.2f, 0.3f, 0.4f, 0.5f, 0.7f)
-        private val PEN_WIDTH_NAMES = mapOf(0.2f to "細", 0.5f to "原本的粗細", 0.7f to "粗")
+        private const val DEFAULT_PEN_MM = 0.5f
+        private val PEN_WIDTHS_MM = listOf(0.5f, 0.7f, 0.9f)
+        private val PEN_WIDTH_NAMES = mapOf(0.5f to "細", 0.7f to "中", 0.9f to "粗")
         private const val MAX_LOADED_PAGES = 6
         /** Live ink width of the lasso loop (page units). */
         private const val LASSO_WIDTH = 2f
