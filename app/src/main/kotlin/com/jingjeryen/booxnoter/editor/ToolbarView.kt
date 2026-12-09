@@ -60,17 +60,38 @@ class ToolbarView(context: Context) : ViewGroup(context) {
 
     fun setSelected(icon: Icon, selected: Boolean) {
         val b = buttons.firstOrNull { it.icon == icon } ?: return
-        if (b.selectedState != selected) { b.selectedState = selected; b.invalidate() }
+        if (b.selectedState != selected) { b.selectedState = selected; changed(b) }
     }
 
     fun setLabel(icon: Icon, label: String) {
         val b = buttons.firstOrNull { it.icon == icon } ?: return
-        if (b.label != label) { b.label = label; b.invalidate() }
+        if (b.label != label) { b.label = label; changed(b) }
     }
 
     fun setEnabledState(icon: Icon, enabled: Boolean) {
         val b = buttons.firstOrNull { it.icon == icon } ?: return
-        if (b.enabledState != enabled) { b.enabledState = enabled; b.invalidate() }
+        if (b.enabledState != enabled) { b.enabledState = enabled; changed(b) }
+    }
+
+    private var pushPending = false
+
+    /**
+     * Redraws [b] and makes sure the panel shows it now: with the pen's raw drawing on, the BOOX
+     * screen can be frozen and an ordinary view's frame waits there (the icon lagged though the
+     * tool had changed). All changes of one pass go out in one forced frame.
+     */
+    private fun changed(b: ToolButton) {
+        b.invalidate()
+        if (pushPending || !com.jingjeryen.booxnoter.pen.Onyx.available) return
+        pushPending = true
+        com.jingjeryen.booxnoter.pen.Onyx.beginViewPost()
+        // postOnAnimation runs before this frame's draw; the post inside it, after.
+        postOnAnimation {
+            post {
+                pushPending = false
+                com.jingjeryen.booxnoter.pen.Onyx.endForcedPost(this)
+            }
+        }
     }
 
     companion object {

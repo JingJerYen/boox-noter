@@ -69,6 +69,16 @@ object Onyx {
             ?: guard("repaintEveryThing(GC)") { EpdController.repaintEveryThing(UpdateMode.GC) }
     }
 
+    /**
+     * An ordinary view (the toolbar) changed while raw drawing may have the screen frozen: its next
+     * frame would wait until something else unfreezes it, so a tapped button lagged behind. Opens
+     * the gate like [beginForcedPost]; [endForcedPost] on the view once that frame is drawn.
+     */
+    fun beginViewPost() {
+        if (!available) return
+        beginForcedPost()
+    }
+
     /** After a forced post: lets the EPD apply the pushed region. */
     fun endForcedPost(view: View) {
         guard("resetViewUpdateMode") { EpdController.resetViewUpdateMode(view) }
