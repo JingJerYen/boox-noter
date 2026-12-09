@@ -292,11 +292,12 @@ class PagesActivity : Activity() {
         }
     }
 
+    /** A chapter header: the handwritten title, large, on its own line; "第 n 章 · 頁" under it. */
     private fun newHeader() = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        setPadding(32, 28, 32, 8)
-        addView(ImageView(this@PagesActivity).apply { adjustViewBounds = true; maxHeight = Thumbs.TITLE_HEIGHT })
-        addView(TextView(this@PagesActivity).apply { textSize = 20f; setTextColor(Color.DKGRAY); setPadding(24, 0, 0, 0) })
+        orientation = LinearLayout.VERTICAL
+        setPadding(32, 36, 32, 8)
+        addView(ImageView(this@PagesActivity).apply { adjustViewBounds = true; scaleType = ImageView.ScaleType.FIT_START })
+        addView(TextView(this@PagesActivity).apply { textSize = 20f; setTextColor(Color.DKGRAY); setPadding(4, 6, 0, 0) })
     }
 
     private fun header(v: LinearLayout, r: Row.Header): View {

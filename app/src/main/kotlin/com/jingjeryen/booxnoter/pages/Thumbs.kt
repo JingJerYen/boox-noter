@@ -27,7 +27,10 @@ object Thumbs {
     val HEIGHT = (WIDTH * PageLayout.PORTRAIT_H / PageLayout.PORTRAIT_W).toInt()
 
     /** Title crops are drawn at this height (the band's 150 page units). */
-    const val TITLE_HEIGHT = 80
+    /** Chapter title crops in the overview: height of the writing in px (was 80 for the whole band). */
+    const val TITLE_HEIGHT = 130f
+    private const val TITLE_MAX_SCALE = 2f
+    private const val TITLE_MAX_WIDTH = 1500f
 
     private val memory = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount
@@ -82,14 +85,18 @@ object Thumbs {
         memory.get(k)?.let { return it }
         val strokes = db.titleStrokes(pageId)
         if (strokes.isEmpty()) return null
+        // Cropped to the writing itself (not the whole band, mostly empty), so the title reads large.
         val box = strokes.fold(Box.EMPTY) { b, st -> b.union(st.bounds) }
         val left = (box.left - 12f).coerceAtLeast(0f)
         val right = box.right + 12f
-        val s = TITLE_HEIGHT / PageLayout.TITLE_BAND
-        val bmp = Bitmap.createBitmap(((right - left) * s).toInt().coerceAtLeast(1), TITLE_HEIGHT, Bitmap.Config.ARGB_8888)
+        val top = (box.top - 10f).coerceAtLeast(0f)
+        val bottom = box.bottom + 10f
+        // TITLE_HEIGHT px tall, but no more than TITLE_MAX_SCALE × the page size, and never wider than TITLE_MAX_WIDTH.
+        val s = minOf(TITLE_HEIGHT / (bottom - top), TITLE_MAX_SCALE, TITLE_MAX_WIDTH / (right - left))
+        val bmp = Bitmap.createBitmap(((right - left) * s).toInt().coerceAtLeast(1), ((bottom - top) * s).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(0xFFFFFFFF.toInt())
-        c.scale(s, s); c.translate(-left, 0f)
+        c.scale(s, s); c.translate(-left, -top)
         for (st in strokes) InkRenderer.drawStroke(c, st)
         memory.put(k, bmp)
         return bmp
