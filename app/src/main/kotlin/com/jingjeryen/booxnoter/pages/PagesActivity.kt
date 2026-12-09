@@ -293,6 +293,13 @@ class PagesActivity : Activity() {
     }
 
     /** A chapter header: the handwritten title, large, on its own line; "第 n 章 · 頁" under it. */
+    /** The editor's page scale (px per page unit, saved by the editor), so a title looks as written. */
+    private val titleScale by lazy {
+        getSharedPreferences("editor", MODE_PRIVATE).getFloat("pageScale", 0f).takeIf { it > 0f }
+            ?: (resources.displayMetrics.widthPixels * 0.92f / com.jingjeryen.booxnoter.core.PageLayout.PORTRAIT_W)
+    }
+    private val titleMaxWidth by lazy { resources.displayMetrics.widthPixels - 80f }
+
     private fun newHeader() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(32, 36, 32, 8)
@@ -319,8 +326,14 @@ class PagesActivity : Activity() {
         val pid = r.titlePageId ?: return v
         img.tag = pid
         App.io.execute {
-            val bmp = db?.let { Thumbs.title(it, pid) }
-            main.post { if (img.tag == pid) img.setImageBitmap(bmp) }
+            val bmp = db?.let { Thumbs.title(it, pid, titleScale, titleMaxWidth) }
+            main.post {
+                if (img.tag != pid) return@post
+                // Exactly the bitmap's pixels: an ImageView would scale it by the screen density.
+                img.layoutParams = LinearLayout.LayoutParams(bmp?.width ?: 0, bmp?.height ?: 0)
+                img.scaleType = ImageView.ScaleType.FIT_XY
+                img.setImageBitmap(bmp)
+            }
         }
         return v
     }

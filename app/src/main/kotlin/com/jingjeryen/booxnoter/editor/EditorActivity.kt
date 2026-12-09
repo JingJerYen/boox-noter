@@ -268,6 +268,12 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     override fun onPause() {
         super.onPause()
         saveThumbnail()
+        // The overview draws chapter titles at this scale, so they look as written.
+        pages.getOrNull(pageIndex)?.let { p ->
+            if (p.width <= p.height && canvas.scale > 0f) {
+                getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putFloat("pageScale", canvas.scale).apply()
+            }
+        }
         if (::db.isInitialized) {
             val count = pages.size
             val app = applicationContext
