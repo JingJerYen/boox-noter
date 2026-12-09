@@ -19,6 +19,8 @@ interface DriveRemote {
     fun createFolder(parentId: String, name: String): String
     /** Uploads [file] as [name] in [parentId], replacing [existingId]'s content when given; returns the id. */
     fun upload(parentId: String, name: String, file: File, mime: String, existingId: String?): String
+    /** Deletes every revision of [fileId] but the newest, so replacing a file doesn't pile up old versions. */
+    fun pruneRevisions(fileId: String) {}
 }
 
 /**
@@ -84,6 +86,23 @@ class DriveApi(private val token: String) : DriveRemote {
                 }
                 return JSONObject(check(c)).getString("id")
             }
+        }
+    }
+
+    /**
+     * Drive keeps a replaced file's old content as revisions (up to 30 days or 100 of them). Only
+     * the newest is wanted: the notebook on the device is the source, Drive the copy. The current
+     * content is the file's headRevisionId, asked for rather than assumed from the list's order,
+     * and never deleted.
+     */
+    override fun pruneRevisions(fileId: String) {
+        val head = JSONObject(request("GET", "$API/files/$fileId?fields=headRevisionId")).optString("headRevisionId")
+        if (head.isEmpty()) return
+        val url = "$API/files/$fileId/revisions?fields=${enc("revisions(id)")}&pageSize=200"
+        val list = JSONObject(request("GET", url)).optJSONArray("revisions") ?: return
+        for (i in 0 until list.length()) {
+            val id = list.getJSONObject(i).getString("id")
+            if (id != head) request("DELETE", "$API/files/$fileId/revisions/$id")
         }
     }
 

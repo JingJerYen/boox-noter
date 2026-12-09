@@ -107,7 +107,9 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
     private var heldTool: Tool? = null     // tool to restore when the hold-to-erase button is released
     private var erasedWhileHeld = false
 
-    private val penWidth = 3.2f
+    /** Pen width in page units, chosen in millimetres on paper ([PEN_WIDTHS_MM], A4: the PDF's scale). */
+    private var penWidthMm = DEFAULT_PEN_MM
+    private val penWidth get() = penWidthMm * PageLayout.PORTRAIT_W / A4_WIDTH_MM
     private val eraserRadius = 14f
     private val scribble = ScribbleDetector()
     private var scribbleEnabled = true
@@ -147,6 +149,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         val prefs = getSharedPreferences("editor", Context.MODE_PRIVATE)
         scribbleEnabled = prefs.getBoolean("scribble", true)
         partialEraser = prefs.getBoolean("partialEraser", false)
+        penWidthMm = prefs.getFloat("penWidthMm", DEFAULT_PEN_MM)
 
         canvas = PageCanvasView(this).apply { listener = this@EditorActivity }
         toolbar = ToolbarView(this).apply {
@@ -361,11 +364,37 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         }
     }
 
+    /** io thread only. */
+    private var lastTouchMs = Long.MIN_VALUE / 2
+
+    /**
+     * io thread, after a write: marks the notebook changed in the library at most once a minute,
+     * so the 15-minute Drive upload sees a notebook that is still open. Leaving it touches it too.
+     */
+    private fun markChanged(pageCount: Int) {
+        val now = SystemClock.uptimeMillis()
+        val wait = 60_000 - (now - lastTouchMs)
+        if (wait > 0) {
+            // Too soon: one more touch when the minute is up, so the last strokes count too.
+            if (!touchQueued) {
+                touchQueued = true
+                main.postDelayed({ App.io.execute { touchQueued = false; lastTouchMs = Long.MIN_VALUE / 2; markChanged(pageCount) } }, wait)
+            }
+            return
+        }
+        lastTouchMs = now
+        runCatching { LibraryDb.get().touch(notebookId, pageCount) }
+    }
+
+    /** io thread only: a trailing touch is waiting. */
+    private var touchQueued = false
+
     private fun persister(pageId: Long) = object : PageListener {
         override fun onEdit(edit: PageEdit, isUndoOrRedo: Boolean) {
             // Keep the chapter state of this page current (title band written or erased).
             loaded[pageId]?.page?.let { if (PageLayout.hasTitle(it)) titled += pageId else titled -= pageId }
             recorder?.onEdit(pageId, edit)
+            val count = pages.size
             App.io.execute {
                 when (edit) {
                     is PageEdit.Add -> db.insertStrokes(pageId, edit.strokes)
@@ -373,6 +402,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
                     is PageEdit.Replace -> db.updateStrokes(pageId, edit.after)
                     is PageEdit.Swap -> { db.deleteStrokes(pageId, edit.removed.map { it.id }); db.insertStrokes(pageId, edit.added) }
                 }
+                markChanged(count)
             }
         }
     }
@@ -435,6 +465,20 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             .setPositiveButton("刪除") { _, _ -> deleteCurrentPage() }
             .setNegativeButton("取消", null).show()
     }
+
+    /** Width only of strokes written from now on: each stroke keeps the width it was written with. */
+    private fun showPenWidths() {
+        val labels = PEN_WIDTHS_MM.map { w -> (if (w == penWidthMm) "● " else "○ ") + mm(w) + (PEN_WIDTH_NAMES[w]?.let { "（$it）" } ?: "") }
+        AlertDialog.Builder(this).setTitle("筆的粗細（列印成 A4 時最粗處）")
+            .setItems(labels.toTypedArray()) { _, which ->
+                penWidthMm = PEN_WIDTHS_MM[which]
+                getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putFloat("penWidthMm", penWidthMm).apply()
+                raw?.toolChanged()
+            }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun mm(w: Float) = "%.1f mm".format(w)
 
     private fun togglePartialEraser() {
         partialEraser = !partialEraser
@@ -505,7 +549,8 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
                 }
             }
             Icon.CLEAR -> if (heldMs in LONG_MS until Long.MAX_VALUE) confirmDeletePage() else clearPage()
-            Icon.PEN -> setTool(Tool.PEN)
+            // Already writing: a second tap picks the width (as a second tap on the eraser picks its mode).
+            Icon.PEN -> if (tool == Tool.PEN) showPenWidths() else setTool(Tool.PEN)
             Icon.DOCK -> {
                 toolbar.dock = toolbar.dock.next()
                 getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putString("dock", toolbar.dock.name).apply()
@@ -791,6 +836,7 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
             scribbleEnabled = !scribbleEnabled
             getSharedPreferences("editor", Context.MODE_PRIVATE).edit().putBoolean("scribble", scribbleEnabled).apply()
         }
+        items += "筆的粗細：${mm(penWidthMm)}…（在鉛筆上再點一下也可以）" to { showPenWidths() }
         items += (if (partialEraser) "☑ 局部橡皮擦（在橡皮擦上再點一下也能切換）" else "☐ 局部橡皮擦（在橡皮擦上再點一下也能切換）") to { togglePartialEraser() }
         if (onyx == null) {
             items += (if (canvas.fingerDraws) "☑ 手指可書寫" else "☐ 手指可書寫") to {
@@ -1149,6 +1195,10 @@ class EditorActivity : Activity(), PageCanvasView.Listener, ToolbarView.Listener
         private const val REQ_PAGES = 1
         private const val REQ_MIC = 2
         private const val LONG_MS = 600L
+        private const val A4_WIDTH_MM = 210f
+        private const val DEFAULT_PEN_MM = 0.2f
+        private val PEN_WIDTHS_MM = listOf(0.2f, 0.3f, 0.4f, 0.5f, 0.7f)
+        private val PEN_WIDTH_NAMES = mapOf(0.2f to "細", 0.5f to "原本的粗細", 0.7f to "粗")
         private const val MAX_LOADED_PAGES = 6
         /** Live ink width of the lasso loop (page units). */
         private const val LASSO_WIDTH = 2f

@@ -158,6 +158,18 @@ class EditorSmokeTest {
             NotebookDb.open(Storage.notebookFile(nb.id)).use { db -> assertEquals(1, db.pages().size) }
             assertEquals(2, strokeCount(nb.id))
 
+            // A second tap on the pencil picks the width; strokes written after it have that width.
+            a.onButtonUp(Icon.PEN, heldMs = 50)
+            org.robolectric.Shadows.shadowOf(org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()).clickOnItem(2) // 0.4 mm
+            ShadowLooper.idleMainLooper()
+            a.line(200f, 1000f, 600f, 1000f, 20_000)
+            flushIo()
+            val widths = NotebookDb.open(Storage.notebookFile(nb.id)).use { db -> db.strokes(db.pages().first().id).map { it.width } }
+            // Rows come back in id order, not writing order: count instead.
+            fun count(mm: Float) = widths.count { kotlin.math.abs(it - mm * 1404f / 210f) < 0.01f }
+            assertEquals(widths.toString(), 2, count(0.2f)) // the default, kept by the older strokes
+            assertEquals(widths.toString(), 1, count(0.4f))
+
             ShadowLooper.idleMainLooper(4, TimeUnit.SECONDS)
             ctl.pause().stop().destroy()
         }

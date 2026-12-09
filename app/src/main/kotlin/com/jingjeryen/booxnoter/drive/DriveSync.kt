@@ -96,7 +96,7 @@ class DriveSync(private val context: Context, private val api: DriveRemote, priv
         val tmp = File(context.cacheDir, "drive").apply { mkdirs() }
         var notebooks = 0
         for (nb in lib.list()) {
-            if (state.notebookUploadedAt(nb.id) >= nb.updatedAt) continue
+            if (!notebookChanged(state, nb.id, nb.updatedAt)) continue
             val src = Storage.notebookFile(nb.id)
             if (!src.exists()) continue
             val name = Storage.safeFileName(nb.title)
@@ -111,16 +111,14 @@ class DriveSync(private val context: Context, private val api: DriveRemote, priv
         }
         var recordings = 0
         for (dir in Storage.recordingsDir().listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }) {
-            if (state.recordingSent(dir.name)) continue
-            val complete = runCatching { JSONObject(File(dir, "manifest.json").readText()).optBoolean("complete") }.getOrDefault(false)
-            if (!complete) continue // still recording, or never finished (a crash): not material for a video
+            if (!recordingDue(state, dir)) continue
             for (f in dir.listFiles { f -> f.isFile }.orEmpty().sortedBy { it.name }) put(listOf(ROOT, "recordings", dir.name), f.name, f)
             state.setRecordingSent(dir.name); state.save()
             recordings++
         }
         var logs = 0
         for (f in Storage.logsDir().listFiles { f -> f.isFile }.orEmpty()) {
-            if (state.logSize(f.name) == f.length()) continue
+            if (!logChanged(state, f)) continue
             put(listOf(ROOT, "logs"), f.name, f)
             state.setLogSize(f.name, f.length()); state.save()
             logs++
@@ -144,7 +142,10 @@ class DriveSync(private val context: Context, private val api: DriveRemote, priv
         fun attempt(): String {
             val parent = folder(path)
             val existing = state.file(key) ?: api.find(parent, name, folder = false)
-            return api.upload(parent, name, file, DriveApi.mimeOf(name), existing)
+            val id = api.upload(parent, name, file, DriveApi.mimeOf(name), existing)
+            // Replaced in place: drop the old versions. Not worth failing the pass over.
+            if (existing != null) runCatching { api.pruneRevisions(id) }.onFailure { Log.w(TAG, "prune $name", it) }
+            return id
         }
         val id = try { attempt() } catch (e: DriveException) {
             if (e.code != 404) throw e
@@ -159,7 +160,42 @@ class DriveSync(private val context: Context, private val api: DriveRemote, priv
     companion object {
         const val ROOT = "BooxNoter"
         private const val WORK = "drive-sync"
+        private const val PERIODIC = "drive-sync-periodic"
         private const val TAG = "DriveSync"
+
+        /** One pass at a time: the one-off and the periodic worker may start together. */
+        val LOCK = Any()
+
+        private fun notebookChanged(state: DriveState, id: String, updatedAt: Long) = state.notebookUploadedAt(id) < updatedAt
+
+        /** Finished (manifest complete: not still recording) and not yet sent. */
+        private fun recordingDue(state: DriveState, dir: File): Boolean {
+            if (state.recordingSent(dir.name)) return false
+            return runCatching { JSONObject(File(dir, "manifest.json").readText()).optBoolean("complete") }.getOrDefault(false)
+        }
+
+        private fun logChanged(state: DriveState, f: File) = state.logSize(f.name) != f.length()
+
+        /** Whether a pass would upload anything: checked before asking for a token, so an idle periodic run costs nothing. */
+        fun hasWork(state: DriveState): Boolean {
+            if (LibraryDb.get().list().any { notebookChanged(state, it.id, it.updatedAt) && Storage.notebookFile(it.id).exists() }) return true
+            if (Storage.recordingsDir().listFiles { f -> f.isDirectory }.orEmpty().any { recordingDue(state, it) }) return true
+            return Storage.logsDir().listFiles { f -> f.isFile }.orEmpty().any { logChanged(state, it) }
+        }
+
+        /**
+         * Every 15 minutes (WorkManager's shortest period) on Wi-Fi, so a notebook left open for a
+         * long time still reaches Drive. Kept if already scheduled.
+         */
+        fun schedulePeriodic(context: Context) {
+            if (!DriveState.load(context).connected) return
+            val req = androidx.work.PeriodicWorkRequest.Builder(DriveSyncWorker::class.java, 15, TimeUnit.MINUTES)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build())
+                .build()
+            runCatching {
+                WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, androidx.work.ExistingPeriodicWorkPolicy.KEEP, req)
+            }.onFailure { Log.w(TAG, "schedulePeriodic", it) }
+        }
 
         /**
          * Queues an upload pass for when there is Wi-Fi (an unmetered network). Does nothing until
@@ -174,10 +210,13 @@ class DriveSync(private val context: Context, private val api: DriveRemote, priv
                 .build()
             runCatching { WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, req) }
                 .onFailure { Log.w(TAG, "schedule", it) }
+            schedulePeriodic(context) // every trigger also makes sure the 15-minute one exists
+
         }
 
         fun cancel(context: Context) {
             runCatching { WorkManager.getInstance(context).cancelUniqueWork(WORK) }
+            runCatching { WorkManager.getInstance(context).cancelUniqueWork(PERIODIC) }
         }
     }
 }
@@ -187,6 +226,11 @@ class DriveSyncWorker(context: Context, params: WorkerParameters) : Worker(conte
         val ctx = applicationContext
         val state = DriveState.load(ctx)
         if (!state.connected || !Storage.hasAccess()) return Result.success()
+        return synchronized(DriveSync.LOCK) { upload(ctx, DriveState.load(ctx)) }
+    }
+
+    private fun upload(ctx: Context, state: DriveState): Result {
+        if (!DriveSync.hasWork(state)) return Result.success()
         val token = try {
             DriveAuth.tokenOrNull(ctx)
         } catch (t: Throwable) {

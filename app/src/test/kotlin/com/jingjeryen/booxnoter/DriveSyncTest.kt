@@ -28,7 +28,9 @@ class DriveSyncTest {
         class Node(val id: String, val parent: String, val name: String, val folder: Boolean, var bytes: ByteArray = ByteArray(0))
         val nodes = LinkedHashMap<String, Node>()
         var uploads = 0
+        val pruned = ArrayList<String>()
         private var next = 0
+        override fun pruneRevisions(fileId: String) { pruned += nodes.getValue(fileId).name }
         override fun find(parentId: String, name: String, folder: Boolean) =
             nodes.values.firstOrNull { it.parent == parentId && it.name == name && it.folder == folder }?.id
         override fun createFolder(parentId: String, name: String) = "d${next++}".also { nodes[it] = Node(it, parentId, name, true) }
@@ -91,6 +93,9 @@ class DriveSyncTest {
         val bnote = drive.nodes.values.first { it.name == "Lie Group.bnote" }
         assertTrue(String(bnote.bytes, 0, 15, Charsets.US_ASCII).startsWith("SQLite format 3"))
 
+        assertTrue(drive.pruned.isEmpty()) // new files have no old versions
+        assertTrue(DriveSync.hasWork(DriveState.load(ctx)).not())
+
         // Nothing changed: nothing sent.
         drive.uploads = 0
         sync(drive)
@@ -99,9 +104,12 @@ class DriveSyncTest {
         // The notebook changes: its two files are replaced in place, nothing else is sent.
         Thread.sleep(5)
         lib.touch(nb.id, 1)
+        assertTrue(DriveSync.hasWork(DriveState.load(ctx)))
         sync(drive)
         assertEquals(2, drive.uploads)
         assertEquals(5, drive.files().size)
+        // Replaced in place, and their old versions dropped.
+        assertEquals(listOf("Lie Group.bnote", "Lie Group.pdf"), drive.pruned)
     }
 
     @Test
