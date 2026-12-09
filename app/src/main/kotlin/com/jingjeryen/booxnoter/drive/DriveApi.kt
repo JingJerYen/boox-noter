@@ -19,7 +19,7 @@ interface DriveRemote {
     fun createFolder(parentId: String, name: String): String
     /** Uploads [file] as [name] in [parentId], replacing [existingId]'s content when given; returns the id. */
     fun upload(parentId: String, name: String, file: File, mime: String, existingId: String?): String
-    /** Deletes every revision of [fileId] but the newest, so replacing a file doesn't pile up old versions. */
+    /** Deletes the old revisions of [fileId] but the newest [DriveApi.KEEP_OLD_VERSIONS], so replacing a file doesn't pile them up. */
     fun pruneRevisions(fileId: String) {}
 }
 
@@ -90,20 +90,18 @@ class DriveApi(private val token: String) : DriveRemote {
     }
 
     /**
-     * Drive keeps a replaced file's old content as revisions (up to 30 days or 100 of them). Only
-     * the newest is wanted: the notebook on the device is the source, Drive the copy. The current
-     * content is the file's headRevisionId, asked for rather than assumed from the list's order,
-     * and never deleted.
+     * Drive keeps a replaced file's old content as revisions (up to 30 days or 100 of them). The
+     * notebook on the device is the source and Drive the copy, so only the current content and one
+     * older version are kept. The current content is the file's headRevisionId, asked for rather
+     * than assumed from the list's order, and never deleted.
      */
     override fun pruneRevisions(fileId: String) {
         val head = JSONObject(request("GET", "$API/files/$fileId?fields=headRevisionId")).optString("headRevisionId")
         if (head.isEmpty()) return
-        val url = "$API/files/$fileId/revisions?fields=${enc("revisions(id)")}&pageSize=200"
+        val url = "$API/files/$fileId/revisions?fields=${enc("revisions(id,modifiedTime)")}&pageSize=200"
         val list = JSONObject(request("GET", url)).optJSONArray("revisions") ?: return
-        for (i in 0 until list.length()) {
-            val id = list.getJSONObject(i).getString("id")
-            if (id != head) request("DELETE", "$API/files/$fileId/revisions/$id")
-        }
+        val revisions = (0 until list.length()).map { list.getJSONObject(it).let { r -> r.getString("id") to r.optString("modifiedTime") } }
+        for (id in revisionsToDelete(head, revisions)) request("DELETE", "$API/files/$fileId/revisions/$id")
     }
 
     // ---- HTTP ----
@@ -143,6 +141,16 @@ class DriveApi(private val token: String) : DriveRemote {
         private const val UPLOAD = "https://www.googleapis.com/upload/drive/v3"
         /** Resumable chunks must be multiples of 256 KiB. */
         private const val CHUNK = 8 * 1024 * 1024
+
+        /** Older versions kept besides the current one: one, to undo a bad upload (cleared page, ...). */
+        const val KEEP_OLD_VERSIONS = 1
+
+        /**
+         * Which of [revisions] (id to RFC 3339 modifiedTime, any order) to delete: all but [head]
+         * and the [KEEP_OLD_VERSIONS] newest others.
+         */
+        fun revisionsToDelete(head: String, revisions: List<Pair<String, String>>): List<String> =
+            revisions.filter { it.first != head }.sortedByDescending { it.second }.drop(KEEP_OLD_VERSIONS).map { it.first }
 
         private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
         internal fun escape(name: String) = name.replace("\\", "\\\\").replace("'", "\\'")

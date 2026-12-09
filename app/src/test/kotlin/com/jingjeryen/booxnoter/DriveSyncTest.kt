@@ -113,6 +113,17 @@ class DriveSyncTest {
     }
 
     @Test
+    fun keepsTheCurrentVersionAndOneOlder() {
+        val revs = listOf(
+            "r3" to "2026-12-09T10:00:00.000Z", "r1" to "2026-12-09T08:00:00.000Z",
+            "head" to "2026-12-09T11:00:00.000Z", "r2" to "2026-12-09T09:00:00.000Z",
+        )
+        assertEquals(listOf("r2", "r1"), com.jingjeryen.booxnoter.drive.DriveApi.revisionsToDelete("head", revs))
+        assertEquals(emptyList<String>(), com.jingjeryen.booxnoter.drive.DriveApi.revisionsToDelete("head", revs.filter { it.first in setOf("head", "r1") }))
+        assertEquals(emptyList<String>(), com.jingjeryen.booxnoter.drive.DriveApi.revisionsToDelete("head", listOf("head" to "x")))
+    }
+
+    @Test
     fun aFolderDeletedInDriveIsMadeAgain() {
         val nb = LibraryDb.get().create("筆記")
         val drive = FakeDrive()
