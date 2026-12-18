@@ -1,7 +1,9 @@
 name: build
 
 on:
+  # One line of development: only main builds and publishes releases.
   push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

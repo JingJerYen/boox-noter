@@ -241,7 +241,7 @@ rec_<時間>_<id>/
 ---
 
 ## 8. 開發與發布流程
-- **一條線開發。** 在 `claude/intelligent-cori-00grzu` 分支上開發；每次 push，GitHub Actions 就編譯、簽章、發一個 Release（tag 格式為 `v0.1.<build>`）。每個 Release 都附兩個相同的 APK：有版本號的，和固定檔名的 `boox-noter.apk`。所以 `releases/latest/download/boox-noter.apk` 永遠是最新版。安裝和更新都用 `adb install -r`（步驟見 README），不再用 Obtainium。有問題就裝回上一版。
+- **一條線開發。** 只用 `main` 一個分支（2026-12-18 從 `claude/intelligent-cori-00grzu` 改名）；每次 push，GitHub Actions 就編譯、簽章、發一個 Release（tag 格式為 `v0.1.<build>`）。每個 Release 都附兩個相同的 APK：有版本號的，和固定檔名的 `boox-noter.apk`。所以 `releases/latest/download/boox-noter.apk` 永遠是最新版。安裝和更新都用 `adb install -r`（步驟見 README），不再用 Obtainium。有問題就裝回上一版。
 - repo 保持公開，別人才能下載 Release。
 - **簽章金鑰：** 我產生一把 keystore，以 base64 放進 GitHub Secrets，你另外備份一份。**金鑰遺失的話，就只能先解除安裝再重裝**（筆記在共用儲存空間，不受影響）。
 - **除錯：** 目前你沒有 adb。app 的當機日誌會寫進 `logs/` 並上傳到 Drive，我可以用 Google Drive 連接器讀取（每次都會先問你）。
