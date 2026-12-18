@@ -241,8 +241,8 @@ rec_<時間>_<id>/
 ---
 
 ## 8. 開發與發布流程
-- **一條線開發。** 我在 `claude/intelligent-cori-00grzu` 分支上開發；每次 push，GitHub Actions 就編譯、簽章、發一個 Release（tag 格式為 `v0.<build>`），Obtainium 追蹤最新的 Release。有問題就回退到上一版。
-- repo 改成私有之後，Obtainium 需要一個 GitHub **唯讀的 fine-grained token**（只開這個 repo 的 Contents 讀取權限）。
+- **一條線開發。** 在 `claude/intelligent-cori-00grzu` 分支上開發；每次 push，GitHub Actions 就編譯、簽章、發一個 Release（tag 格式為 `v0.1.<build>`）。每個 Release 都附兩個相同的 APK：有版本號的，和固定檔名的 `boox-noter.apk`。所以 `releases/latest/download/boox-noter.apk` 永遠是最新版。安裝和更新都用 `adb install -r`（步驟見 README），不再用 Obtainium。有問題就裝回上一版。
+- repo 保持公開，別人才能下載 Release。
 - **簽章金鑰：** 我產生一把 keystore，以 base64 放進 GitHub Secrets，你另外備份一份。**金鑰遺失的話，就只能先解除安裝再重裝**（筆記在共用儲存空間，不受影響）。
 - **除錯：** 目前你沒有 adb。app 的當機日誌會寫進 `logs/` 並上傳到 Drive，我可以用 Google Drive 連接器讀取（每次都會先問你）。
 - **我這邊的開發環境限制：**
@@ -259,7 +259,7 @@ rec_<時間>_<id>/
 |---|---|---|
 | **M1a** | 專案骨架、資料格式、非 Boox 畫筆、頁面、工具列、筆畫橡皮擦、復原、塗抹刪除演算法（含單元測試）✅ | 否 |
 | **M1b** | 移植 Onyx raw drawing 底層（✅ 程式完成，待實機驗證） | 寫的時候不用，驗證要 |
-| **M0** | CI 出 APK，Obtainium 安裝，**在 Boox 上驗證**書寫延遲、時鐘、手指加筆同時觸控 | **是** |
+| **M0** | CI 出 APK，安裝到 Boox（最初用 Obtainium，現在用 adb），**在 Boox 上驗證**書寫延遲、時鐘、手指加筆同時觸控 ✅ | **是** |
 | M2 | 多頁、章節（標題帶、手寫標題小圖）、縮圖總覽、資料夾、標籤 ✅（待實機驗證） | 部分 |
 | M3 | 套索全部功能、跨頁貼上、部分橡皮擦 ✅（2026-12-04 實機用筆驗證：圈選、拖動、複製、跨頁貼上） | 部分 |
 | M4 | 錄製：事件紀錄、音訊、切點、錄影頁、Python 讀取程式 ✅（2026-12-04 實機驗證完成）；裝置上的重播預覽移到 M4b | 是 |

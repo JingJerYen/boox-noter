@@ -41,6 +41,37 @@ class RenderSnapshotTest {
         return b
     }
 
+    /**
+     * The launcher icon as the system draws it: background and foreground layers (108-unit grid,
+     * the outer 18 units on each side are the adaptive-icon bleed) under a rounded-square mask.
+     * Also the README's icon (copied to docs/icon.png).
+     */
+    @Test
+    fun launcherIcon() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val size = 512
+        val full = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        // Draw the 108 grid's middle 72 units (the visible part) at full size.
+        val c = Canvas(full)
+        val scale = size / 72f
+        c.scale(scale, scale); c.translate(-18f, -18f)
+        for (id in listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground)) {
+            val d = ctx.getDrawable(id)!!
+            d.setBounds(0, 0, 108, 108)
+            d.draw(c)
+        }
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val oc = Canvas(out)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        oc.drawRoundRect(0f, 0f, size.toFloat(), size.toFloat(), size * 0.22f, size * 0.22f, paint)
+        paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+        oc.drawBitmap(full, 0f, 0f, paint)
+        save(out, "icon.png")
+        // The page is white and the background black.
+        assertEquals(0xFFFFFFFF.toInt(), out.getPixel((size * 0.4f).toInt(), (size * 0.8f).toInt()))
+        assertEquals(0xFF000000.toInt(), out.getPixel(size / 10, size / 2))
+    }
+
     @Test
     fun toolbarVerticalAndHorizontal() {
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()

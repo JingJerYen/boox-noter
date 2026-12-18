@@ -35,7 +35,7 @@ jobs:
           name: snapshots
           path: app/build/snapshots/
 
-      # The APK must always be signed with the same key, or Obtainium cannot update it.
+      # The APK must always be signed with the same key, or `adb install -r` cannot update it in place.
       # Without the keystore secret the build still runs, but nothing is released.
       - name: Decode signing keystore
         env:
@@ -54,18 +54,20 @@ jobs:
         run: |
           ./gradlew :app:assembleRelease -PbuildNumber=${{ github.run_number }} --console=plain
           cp app/build/outputs/apk/release/app-release.apk "boox-noter-0.1.${{ github.run_number }}.apk"
+          # Same file under a fixed name: releases/latest/download/boox-noter.apk always gets the newest.
+          cp app/build/outputs/apk/release/app-release.apk boox-noter.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: apk
-          path: boox-noter-*.apk
+          path: boox-noter-0.1.*.apk
 
-      - name: Publish GitHub release (for Obtainium)
+      - name: Publish GitHub release
         if: env.SIGNING_STORE_FILE != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v0.1.${{ github.run_number }}" boox-noter-*.apk \
+          gh release create "v0.1.${{ github.run_number }}" boox-noter-0.1.*.apk boox-noter.apk \
             --target "${{ github.sha }}" \
             --title "0.1.${{ github.run_number }}" \
             --notes "Branch ${{ github.ref_name }} @ ${{ github.sha }}"
